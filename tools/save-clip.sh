@@ -10,7 +10,15 @@ case "$url" in http://*|https://*) ;; *) echo "Not a link: $url" >&2; exit 1 ;; 
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-name="${2:-%(title).70B}"
+# The name goes into yt-dlp's -o template: a / would make a subfolder and a lone % breaks it.
+shopt -s extglob
+clean_name() {
+  local n="${1//[\/\\]/-}"
+  n="${n##+([[:space:].-])}"; n="${n%%+([[:space:]])}"
+  printf '%s' "${n//%/%%}"
+}
+name=$(clean_name "${2:-}")
+[ -n "$name" ] || name='%(title).70B'
 # Prefer H.264 + AAC MP4 so it plays everywhere, iPhone included.
 yt-dlp --no-playlist --no-progress \
   -f "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4][vcodec^=avc1]/bv*+ba/b" \

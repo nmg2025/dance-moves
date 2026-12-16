@@ -9,8 +9,10 @@ const $ = (s, r = document) => r.querySelector(s);
 const enc = encodeURIComponent;
 const view = $('#view');
 
+const EMPTY = () => ({ v: 1, clips: {}, moves: [] });
+const clone = (x) => JSON.parse(JSON.stringify(x));
 const state = {
-  clips: [], meta: { v: 1, clips: {}, moves: [] }, metaId: null, inboxId: null,
+  clips: [], meta: EMPTY(), base: EMPTY(), metaId: null, inboxId: null,
   loaded: false, error: null, uploads: [], collection: 'All', setTab: 'learn', query: '',
   loop: true, mirror: false, rate: Number(localStorage.getItem('rate') || 1), whole: false,
 };
@@ -42,17 +44,27 @@ function toast(msg) {
 }
 
 // ---------- Google sign-in (OAuth implicit flow: a redirect, which works inside a home-screen web app)
+const tokExp = () => JSON.parse(localStorage.getItem('tok') || 'null')?.exp || 0;
 function token() {
   const t = JSON.parse(localStorage.getItem('tok') || 'null');
   return t && t.exp > Date.now() + 60_000 ? t.v : null;
 }
+let uploading = 0;
+// Returns false when it won't leave: offline (a home-screen app would be stranded), mid-upload (it would die),
+// or a quiet renewal already failed this session (it would loop).
 function signIn(prompt) {
+  if (navigator.onLine === false || (prompt && (uploading || sessionStorage.getItem('authError')))) return false;
   const p = new URLSearchParams({
     client_id: CLIENT_ID, redirect_uri: location.origin + location.pathname, response_type: 'token',
     scope: SCOPE, include_granted_scopes: 'true', state: location.hash.startsWith('#/') ? location.hash : '#/',
   });
   if (prompt) p.set('prompt', prompt);
+  if (localStorage.getItem('acct')) p.set('login_hint', localStorage.getItem('acct')); // quiet sign-in fails with several Google accounts otherwise
+  if (trim && $('#nm') && L.parseRoute(location.hash).view === 'trim') {
+    sessionStorage.setItem('draft', JSON.stringify({ hash: location.hash, name: $('#nm').value, note: $('#nt').value, start: trim.start, end: trim.end, status: trim.status }));
+  }
   location.href = `https://accounts.google.com/o/oauth2/v2/auth?${p}`;
+  return true;
 }
 function takeTokenFromUrl() {
   if (!/access_token=|error=/.test(location.hash)) return;
@@ -61,16 +73,18 @@ function takeTokenFromUrl() {
     localStorage.setItem('tok', JSON.stringify({ v: p.get('access_token'), exp: Date.now() + Number(p.get('expires_in') || 3600) * 1000 }));
     localStorage.setItem('signedIn', '1');
     sessionStorage.removeItem('triedSilent');
+    sessionStorage.removeItem('authError');
   } else sessionStorage.setItem('authError', p.get('error'));
   history.replaceState(null, '', location.pathname + location.search + (p.get('state') || '#/'));
 }
 
 async function api(path, opts = {}) {
   const t = token();
-  if (!t) { signIn('none'); throw new Error('signin'); }
+  const signinError = () => new Error(signIn('none') ? 'signin' : 'Not signed in to Google');
+  if (!t) throw signinError();
   const r = await fetch(path.startsWith('http') ? path : API + path, { ...opts, headers: { Authorization: `Bearer ${t}`, ...(opts.headers || {}) } });
-  if (r.status === 401) { localStorage.removeItem('tok'); signIn('none'); throw new Error('signin'); }
-  if (!r.ok) throw new Error(`Google Drive said ${r.status}: ${(await r.text()).slice(0, 160)}`);
+  if (r.status === 401) { localStorage.removeItem('tok'); throw signinError(); }
+  if (!r.ok) throw Object.assign(new Error(`Google Drive said ${r.status}: ${(await r.text()).slice(0, 160)}`), { status: r.status });
   return r;
 }
 
@@ -88,11 +102,10 @@ async function listChildren(id) {
   return out;
 }
 
-async function loadLibrary() {
+async function loadClips() {
   if (FAKE) {
     const files = await (await fetch('dev/clips.json')).json();
-    const clips = L.mergeClips(files.map((f) => L.toClip(f, f.collection)));
-    return { clips, meta: JSON.parse(localStorage.getItem('fakeMeta') || '{"v":1,"clips":{},"moves":[]}'), metaId: 'fake', inboxId: null };
+    return { clips: L.mergeClips(files.map((f) => L.toClip(f, f.collection))), inboxId: null };
   }
   let inboxId = null;
   const walk = async (id, collection, depth, first) => {
@@ -102,98 +115,202 @@ async function loadLibrary() {
         if (first && depth === 0 && f.name === 'Inbox') inboxId = f.id;
         return depth < 3 ? walk(f.id, `${collection} › ${f.name}`, depth + 1, first) : [];
       }
-      return f.mimeType.startsWith('video/') ? [L.toClip(f, collection)] : [];
+      const v = L.videoFile(f);
+      return v ? [L.toClip(v, collection)] : [];
     }));
     return found.flat();
   };
-  const perFolder = await Promise.all(FOLDERS.map(([id, label], i) => walk(id, label, 0, i === 0)));
-  const clips = L.mergeClips(perFolder.flat());
-  // The moves file is found by name anywhere in My Drive, so reorganising folders never loses it.
+  // An extra folder that's gone or no longer shared counts as empty; anything else fails the whole load.
+  const perFolder = await Promise.all(FOLDERS.map(([id, label], i) => walk(id, label, 0, i === 0).catch((e) => {
+    if (i && [403, 404].includes(e.status)) return [];
+    throw e;
+  })));
+  return { clips: L.mergeClips(perFolder.flat()), inboxId };
+}
+
+// The moves file as it is on Drive now. A failed or unreadable read throws, so nothing gets overwritten.
+async function readRemote() {
+  if (FAKE) return { metaId: 'fake', meta: JSON.parse(localStorage.getItem('fakeMeta') || 'null') || EMPTY() };
+  // Found by name anywhere in My Drive, so reorganising folders never loses it. Search can lag behind a new file.
   const q = enc(`name='${META}' and trashed=false and 'me' in owners`);
-  const metaId = (await (await api(`/drive/v3/files?q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json()).files[0]?.id || null;
-  let meta = { v: 1, clips: {}, moves: [] };
-  if (metaId) meta = { ...meta, ...(await (await api(`/drive/v3/files/${metaId}?alt=media`)).json()) };
-  return { clips, meta, metaId, inboxId };
+  let metaId = (await (await api(`/drive/v3/files?q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json()).files[0]?.id;
+  if (!metaId && state.metaId) { // never write into a trashed file: trashed or gone = no file
+    const f = await api(`/drive/v3/files/${state.metaId}?fields=trashed`).then((r) => r.json(), (e) => { if (e.status === 404) return { trashed: true }; throw e; });
+    if (!f.trashed) metaId = state.metaId;
+  }
+  if (!metaId) return { metaId: null, meta: EMPTY() };
+  const r = await api(`/drive/v3/files/${metaId}?alt=media`, { cache: 'no-store' }).catch((e) => { if (e.status === 404) return null; throw e; });
+  if (!r) return { metaId: null, meta: EMPTY() };
+  const meta = await r.json();
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error(`${META} isn’t readable`);
+  return { metaId, meta: { ...EMPTY(), ...meta } };
+}
+
+// Local copy of the library and any unsaved edits, so the app opens instantly and edits survive reloads and sign-in redirects.
+const CACHE = FAKE ? 'lib-fake' : 'lib';
+function persist() {
+  const { clips, meta, base, metaId, inboxId } = state;
+  try { localStorage.setItem(CACHE, JSON.stringify({ clips, meta, base, metaId, inboxId })); } catch {
+    try { localStorage.setItem(CACHE, JSON.stringify({ meta, base, metaId })); } catch { /* storage full: Drive still has the last save */ }
+  }
+}
+const dirty = () => L.stable(state.meta) !== L.stable(state.base);
+// Drive reads and writes of the moves file take turns, so a merge never works from a stale base.
+let chain = Promise.resolve();
+function locked(fn) {
+  const p = chain.then(fn);
+  chain = p.catch(() => {});
+  return p;
 }
 
 function shuffleFeed() {
   state.order = L.feedOrder(items().map((i) => i.key), JSON.parse(localStorage.getItem('seen') || '{}'));
 }
-async function refresh(reshuffle = false) {
+// What a list screen shows; thumbnail links change on every load.
+const look = () => L.stable([state.clips.map(({ thumbnailLink, ...c }) => c), state.meta, [...(state.order || [])]]);
+let refreshed = false;
+// Background by default: never redraws a playing clip or the trimmer, nor a list that looks the same. force = the user asked.
+async function refresh(reshuffle = false, force = false) {
+  const was = state.loaded;
+  const before = look();
   try {
-    Object.assign(state, await loadLibrary(), { loaded: true, error: null });
+    const { clips, inboxId } = await loadClips();
+    await locked(async () => {
+      const { metaId, meta } = await readRemote();
+      Object.assign(state, { clips, inboxId, meta: L.syncMerge(state.base, state.metaId, state.meta, meta, metaId), metaId, base: meta, loaded: true, error: null });
+      persist();
+    });
+    if (dirty()) saveMeta();
     if (reshuffle || !state.order) shuffleFeed();
+    if (!FAKE && !localStorage.getItem('acct')) {
+      api('/drive/v3/about?fields=user(emailAddress)').then((r) => r.json())
+        .then((j) => j.user?.emailAddress && localStorage.setItem('acct', j.user.emailAddress)).catch(() => {});
+    }
   } catch (e) {
+    if (was) { if (e.message !== 'signin') toast('Couldn’t reach Drive'); return; }
     if (e.message !== 'signin') state.error = e.message;
+    return render();
   }
-  render();
+  const first = !refreshed; // cached thumbnail links may have expired
+  refreshed = true;
+  if (force || !was) return render();
+  if (['play', 'trim'].includes(L.parseRoute(location.hash).view)) return;
+  if (document.activeElement?.id === 'q') { $('#setlist').innerHTML = setList(); return; } // don't take the search field away mid-word
+  if (first || look() !== before) render();
 }
 
-// ---------- Saving moves and notes: one JSON file in the same Drive folder
-let saveTimer;
+// ---------- Saving moves and notes: merged into the one JSON file, so the phone and laptop don't undo each other
+let saveTimer, failing = false;
 function saveMeta() {
+  persist();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(writeMeta, 600);
+  saveTimer = setTimeout(flush, 600);
+}
+function flush() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  return locked(writeMeta);
 }
 async function writeMeta() {
-  if (FAKE) return localStorage.setItem('fakeMeta', JSON.stringify(state.meta));
-  const body = JSON.stringify(state.meta, null, 1);
+  if (!dirty()) return;
   try {
-    if (state.metaId) {
-      await api(`/upload/drive/v3/files/${state.metaId}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
+    const local = clone(state.meta);
+    const remote = await readRemote();
+    const merged = L.syncMerge(state.base, state.metaId, local, remote.meta, remote.metaId);
+    let id = remote.metaId; // state.metaId and state.base change together, only once Drive has the file
+    const body = JSON.stringify(merged, null, 1);
+    if (FAKE) localStorage.setItem('fakeMeta', body);
+    else if (id) {
+      await api(`/upload/drive/v3/files/${id}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body });
     } else {
       const b = `moves${Math.random().toString(36).slice(2)}`;
       const head = JSON.stringify({ name: META, mimeType: 'application/json' }); // My Drive root
       const multipart = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${head}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`;
       const r = await (await api('/upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: multipart })).json();
-      state.metaId = r.id;
+      id = r.id;
     }
+    // Edits made while this was on its way stay on top, still unsaved.
+    state.meta = L.mergeMeta(local, state.meta, merged);
+    state.base = merged;
+    state.metaId = id;
+    failing = false;
+    persist();
+    if (dirty()) saveMeta();
   } catch (e) {
-    if (e.message === 'signin') return;
-    toast('Couldn’t save to Drive. Retrying…'); // keep the change: try again until it lands
-    saveTimer = setTimeout(writeMeta, 5000);
+    if (!failing && e.message !== 'signin') toast('Couldn’t save to Drive. Retrying…'); // keep the change: try again until it lands
+    failing = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flush, 5000);
   }
 }
-window.addEventListener('pagehide', () => { if (saveTimer) writeMeta(); });
+const flushIfDirty = () => { if (dirty()) flush(); };
+window.addEventListener('pagehide', flushIfDirty);
+window.addEventListener('online', flushIfDirty);
 
 // ---------- Uploading from the phone (Photos or the Files app's Google Drive) into the Inbox subfolder
-async function upload(files, me = false) {
-  for (const file of files) {
-    const u = { name: file.name, pct: 0 };
-    state.uploads.push(u);
-    renderUploads();
-    try {
-      const r = await api('/upload/drive/v3/files?uploadType=resumable&fields=id', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': file.type || 'video/mp4', 'X-Upload-Content-Length': String(file.size) },
-        body: JSON.stringify({ name: file.name, parents: [state.inboxId || FOLDERS[0][0]] }),
-      });
-      const session = r.headers.get('Location');
-      for (const [s, e] of L.chunks(file.size)) {
-        const res = await fetch(session, { method: 'PUT', headers: { 'Content-Range': `bytes ${s}-${e}/${file.size}` }, body: file.slice(s, e + 1) });
-        if (!res.ok && res.status !== 308) throw new Error(`upload stopped (${res.status})`);
-        u.pct = Math.round(((e + 1) / file.size) * 100);
-        renderUploads();
-      }
-      u.done = true;
-      if (me) setMe(L.clipKey(file.name), true);
-    } catch (e) {
-      u.error = e.message === 'signin' ? 'sign in again' : e.message;
-    }
-    renderUploads();
+// Re-sends the same range to the same session on a network error, 429 or 5xx: 5 tries, 1-2-4-8 s apart.
+async function putChunk(session, file, s, e) {
+  for (let i = 0; ; i++) {
+    const res = await fetch(session, { method: 'PUT', headers: { 'Content-Range': `bytes ${s}-${e}/${file.size}` }, body: file.slice(s, e + 1) }).catch(() => null);
+    if (res && (res.ok || res.status === 308)) return;
+    if ((res && res.status !== 429 && res.status < 500) || i === 4) throw new Error(res ? `upload stopped (${res.status})` : 'upload stopped (no connection)');
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** i));
   }
+}
+async function upload(files, me = false) {
+  uploading++;
+  let added = 0;
+  try {
+    for (const file of files) {
+      const sizes = new Map();
+      const add = (key, size) => sizes.set(key, [...(sizes.get(key) || []), size]);
+      state.clips.forEach((c) => (c.copies || [c]).forEach((k) => add(c.key, k.size)));
+      state.uploads.forEach((u) => { if (!u.error) add(u.key, u.size); });
+      const { name, exists } = L.uploadName(file.name, file.size, sizes);
+      if (exists) { toast('Already in your clips'); if (me) setMe(L.clipKey(name), true); continue; }
+      const u = { name, key: L.clipKey(name), size: file.size, pct: 0, file, me };
+      state.uploads.push(u);
+      renderUploads();
+      try {
+        if (!token()) throw new Error('signin'); // no redirect: it would kill the uploads still running
+        const r = await api('/upload/drive/v3/files?uploadType=resumable&fields=id', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': file.type || 'video/mp4', 'X-Upload-Content-Length': String(file.size) },
+          body: JSON.stringify({ name, parents: [state.inboxId || FOLDERS[0][0]] }),
+        });
+        const session = r.headers.get('Location');
+        for (const [s, e] of L.chunks(file.size)) {
+          await putChunk(session, file, s, e);
+          u.pct = Math.round(((e + 1) / file.size) * 100);
+          renderUploads();
+        }
+        u.done = true;
+        delete u.file;
+        added++;
+        if (me) setMe(u.key, true);
+      } catch (e) {
+        u.error = ['signin', 'Not signed in to Google'].includes(e.message) ? 'sign in again' : e.message;
+      }
+      renderUploads();
+    }
+  } finally { uploading--; }
   await refresh();
-  toast('Added to Drive');
+  if (added) toast(added === 1 ? 'Added to Drive' : `${added} videos added to Drive`);
 }
 
 // ---------- Playback source
-async function videoSrc(clip) {
+// Ready at once, so the tap that opened the clip still counts as the gesture that lets it play; else null.
+function streamSrc(clip) {
   if (FAKE) return `dev/${clip.name}`;
   if (navigator.serviceWorker?.controller) {
     return `stream/${clip.id}?m=${encodeURIComponent(clip.mimeType)}&s=${clip.size || ''}&t=${encodeURIComponent(token() || '')}`;
   }
+  return null;
+}
+async function videoSrc(clip) {
   // No service worker yet: download the whole clip first (they're small) and play it from memory.
-  return URL.createObjectURL(await (await api(`/drive/v3/files/${clip.id}?alt=media`)).blob());
+  const blob = await (await api(`/drive/v3/files/${clip.id}?alt=media`)).blob();
+  return URL.createObjectURL(new Blob([blob], { type: clip.mimeType }));
 }
 
 // ---------- Views
@@ -208,24 +325,26 @@ function setMe(key, on) {
   saveMeta();
 }
 const nameOf = (c) => state.meta.clips?.[c.key]?.name || c.title;
-const href = (it) => (it.kind === 'move' ? `#/play/${enc(it.clipId)}/${it.key}` : `#/play/${enc(it.clipId)}`);
+const href = (it) => (it.kind === 'move' ? `#/play/${enc(it.clipId)}/${enc(it.key)}` : `#/play/${enc(it.clipId)}`);
 
-function thumb(clip, cls = 'thumb', extra = '') {
-  const img = clip?.thumbnailLink ? `<img src="${L.esc(clip.thumbnailLink.replace(/=s\d+$/, '=s600'))}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const firstLine = (s) => (s || '').split('\n').find((x) => x.trim())?.trim() || '';
+function thumb(clip, cls = 'thumb', extra = '', size = 600) {
+  const img = clip?.thumbnailLink ? `<img src="${L.esc(clip.thumbnailLink.replace(/=s\d+$/, `=s${size}`))}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
   return `<span class="${cls}"><span class="initial" aria-hidden="true">${L.esc((clip?.title || '?')[0])}</span>${img}${extra}</span>`;
 }
 
 function statusButtons(it) {
   return `<div class="row status">
-    <button class="${it.status === 'know' ? 'filled' : 'glass'}" style="${it.status === 'know' ? 'color: var(--on-tint)' : ''}" data-act="status" data-key="${it.key}" data-s="know" aria-pressed="${it.status === 'know'}">${ICON.check}I know it</button>
-    <button class="${it.status === 'learn' ? 'filled' : 'glass'}" style="${it.status === 'learn' ? 'color: var(--on-tint)' : ''}" data-act="status" data-key="${it.key}" data-s="learn" aria-pressed="${it.status === 'learn'}">${ICON.mark}Want to learn</button>
+    <button class="${it.status === 'know' ? 'filled' : 'glass'}" style="${it.status === 'know' ? 'color: var(--on-tint)' : ''}" data-act="status" data-key="${L.esc(it.key)}" data-s="know" aria-pressed="${it.status === 'know'}">${ICON.check}I know it</button>
+    <button class="${it.status === 'learn' ? 'filled' : 'glass'}" style="${it.status === 'learn' ? 'color: var(--on-tint)' : ''}" data-act="status" data-key="${L.esc(it.key)}" data-s="learn" aria-pressed="${it.status === 'learn'}">${ICON.mark}Want to learn</button>
   </div>`;
 }
 
 function feedView() {
   const all = items();
   const cols = ['All', ME, ...new Set(state.clips.map((c) => c.collection))];
-  const rank = (i) => state.order?.get(i.key) ?? 1e9;
+  const rank = (i) => state.order?.get(i.key) ?? -1; // not shuffled yet = new: on top
   const shown = all.slice().sort((a, b) => rank(a) - rank(b)).filter((i) => state.collection === 'All' || (state.collection === ME ? isMe(i.clipId) : i.collection === state.collection));
   const learn = all.filter((i) => i.status === 'learn').length;
   return `<header class="top"><h1>Feed</h1><a class="circle glass" href="#/clips" aria-label="Add clips">${ICON.plus}</a></header>
@@ -237,32 +356,35 @@ function feedView() {
     const badge = it.kind === 'move' ? `Move · ${L.fmt(it.start)}–${L.fmt(it.end)}` : L.esc(it.collection);
     return `<article class="card">
       <a href="${href(it)}" aria-label="Play ${L.esc(it.name)}">${thumb(c, 'thumb', `<span class="badge">${badge}</span><span class="play">${ICON.play}</span>`)}</a>
-      <div class="body"><div><div class="name">${L.esc(it.name)}</div><div class="sub">${it.kind === 'move' ? `From ${L.esc(nameOf(c))}` : `${L.esc(it.collection)} · ${movesIn(it.clipId).length} marked moves`}</div></div>${statusButtons(it)}</div>
+      <div class="body"><div><div class="name">${L.esc(it.name)}</div><div class="sub">${it.kind === 'move' ? `From ${L.esc(nameOf(c))}` : `${L.esc(it.collection)} · ${plural(movesIn(it.clipId).length, 'marked move')}`}</div></div>${statusButtons(it)}</div>
     </article>`;
   }).join('') : state.collection === ME ? '' : '<div class="center muted">No clips yet. Add some from the Clips tab.</div>'}`;
 }
 
 const movesIn = (clipId) => (state.meta.moves || []).filter((m) => m.clipId === clipId).sort((a, b) => a.start - b.start);
 
-function setView() {
-  const all = items();
+// Just the results, so typing in search doesn't rebuild (and unfocus) the search field.
+function setList() {
   const q = state.query.toLowerCase();
-  const know = all.filter((i) => i.status === 'know');
-  const learn = all.filter((i) => i.status === 'learn');
-  const list = (state.setTab === 'know' ? know : learn).filter((i) => !q || i.name.toLowerCase().includes(q));
+  const list = items().filter((i) => i.status === state.setTab && (!q || i.name.toLowerCase().includes(q)));
   const groups = {};
   list.forEach((i) => (groups[i.collection] ||= []).push(i));
+  return Object.keys(groups).length ? Object.entries(groups).map(([g, its]) => `<div class="group-title"><span>${L.esc(g)}</span><span>${its.length}</span></div>
+    <div class="list">${its.map((it) => `<a class="item" href="${href(it)}">${thumb(clipOf(it.clipId), 'mini', '', 160)}
+      <span class="grow"><span class="name" style="display: block; font-weight: 400">${L.esc(it.name)}</span><span class="sub" style="display: block">${it.kind === 'move' ? `${L.fmt(it.start)}–${L.fmt(it.end)} · ${L.esc(firstLine(it.note) || nameOf(clipOf(it.clipId)))}` : L.esc(firstLine(it.note)) || 'Whole clip'}</span></span>
+      <span class="circle glass" style="width: 34px; height: 34px" aria-hidden="true"><svg viewBox="0 0 24 24" style="width: 14px; height: 14px; fill: currentColor; stroke: none"><path d="M7 4v16l13-8z"/></svg></span></a>`).join('')}</div>`).join('')
+    : `<div class="center muted">${state.setTab === 'know' ? 'Tap “I know it” on a clip or move and it lands here.' : 'Tap “Want to learn” on a clip or move and it lands here.'}</div>`;
+}
+function setView() {
+  const all = items();
+  const n = (s) => all.filter((i) => i.status === s).length;
   return `<header class="top"><h1>Move Set</h1></header>
   <div class="seg glass" role="group" aria-label="Which moves">
-    <button data-act="settab" data-t="know" aria-pressed="${state.setTab === 'know'}">I know · ${know.length}</button>
-    <button data-act="settab" data-t="learn" aria-pressed="${state.setTab === 'learn'}">Want to learn · ${learn.length}</button>
+    <button data-act="settab" data-t="know" aria-pressed="${state.setTab === 'know'}">I know · ${n('know')}</button>
+    <button data-act="settab" data-t="learn" aria-pressed="${state.setTab === 'learn'}">Want to learn · ${n('learn')}</button>
   </div>
   <label class="search glass">${ICON.search}<input id="q" type="search" placeholder="Search" value="${L.esc(state.query)}" aria-label="Search moves"></label>
-  ${Object.keys(groups).length ? Object.entries(groups).map(([g, its]) => `<div class="group-title"><span>${L.esc(g)}</span><span>${its.length}</span></div>
-    <div class="list">${its.map((it) => `<a class="item" href="${href(it)}">${thumb(clipOf(it.clipId), 'mini')}
-      <span class="grow"><span class="name" style="display: block; font-weight: 400">${L.esc(it.name)}</span><span class="sub" style="display: block">${it.kind === 'move' ? `${L.fmt(it.start)}–${L.fmt(it.end)} · ${L.esc(nameOf(clipOf(it.clipId)))}` : 'Whole clip'}</span></span>
-      <span class="circle glass" style="width: 34px; height: 34px" aria-hidden="true"><svg viewBox="0 0 24 24" style="width: 14px; height: 14px; fill: currentColor; stroke: none"><path d="M7 4v16l13-8z"/></svg></span></a>`).join('')}</div>`).join('')
-    : `<div class="center muted">${state.setTab === 'know' ? 'Tap “I know it” on a clip or move and it lands here.' : 'Tap “Want to learn” on a clip or move and it lands here.'}</div>`}`;
+  <div id="setlist">${setList()}</div>`;
 }
 
 function clipsView() {
@@ -276,13 +398,13 @@ function clipsView() {
   <div id="uploads"></div>
   <div class="box"><p><b>From iPhone Photos:</b> tap Add videos, then Photo Library.</p><p><b>From Google Drive:</b> tap Add videos, then Browse › Google Drive. Or put the video anywhere inside Drive’s Swing Dance folder.</p><p><b>From Instagram or TikTok:</b> send the link to Grok Bot. It lands in Inbox and shows up here.</p></div>
   ${Object.entries(groups).map(([g, cs]) => `<div class="group-title"><span>${L.esc(g)}</span><span>${cs.length}</span></div>
-    <div class="grid">${cs.map((c) => `<a class="tile" href="#/play/${enc(c.key)}">${thumb(c, 'thumb', movesIn(c.key).length ? `<span class="badge">${movesIn(c.key).length} moves</span>` : '')}<span style="font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${L.esc(nameOf(c))}</span></a>`).join('')}</div>`).join('')}`;
+    <div class="grid">${cs.map((c) => `<a class="tile" href="#/play/${enc(c.key)}">${thumb(c, 'thumb', movesIn(c.key).length ? `<span class="badge">${plural(movesIn(c.key).length, 'move')}</span>` : '', 400)}<span style="font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${L.esc(nameOf(c))}</span></a>`).join('')}</div>`).join('')}`;
 }
 
 function renderUploads() {
   const box = $('#uploads');
   if (!box) return;
-  box.innerHTML = state.uploads.filter((u) => !u.done || u.error).map((u) => `<div class="box"><div style="display: flex; justify-content: space-between; gap: 8px; font-size: 15px"><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${L.esc(u.name)}</span><span class="muted">${u.error ? L.esc(u.error) : `${u.pct}%`}</span></div><div class="bar"><div style="width: ${u.pct}%"></div></div></div>`).join('');
+  box.innerHTML = state.uploads.map((u, i) => (u.done && !u.error ? '' : `<div class="box"><div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${L.esc(u.name)}</span><span class="muted">${u.error ? L.esc(u.error) : `${u.pct}%`}</span>${u.error && u.file ? `<button class="pill small glass" data-act="retryup" data-i="${i}">Try again</button>` : ''}</div><div class="bar"><div style="width: ${u.pct}%"></div></div></div>`)).join('');
 }
 
 // Controls drawn on the video itself, like any video site: tap to show, double-tap a side to skip 5 s.
@@ -298,10 +420,10 @@ function playerView(clip, move) {
   const ms = movesIn(clip.key);
   const it = move ? items().find((i) => i.key === move.id) : items().find((i) => i.key === clip.key);
   const ck = enc(clip.key);
-  return `<div class="stage"><video id="v" playsinline preload="auto"></video>${overlay()}
-    <div class="nav"><a class="circle glass" href="${listHash}" aria-label="Back">${ICON.back}</a><a class="pill glass" href="#/trim/${ck}${move ? `/${move.id}` : ''}">${move ? 'Edit move' : 'Mark a move'}</a></div></div>
+  return `<div class="stage"><video id="v" playsinline preload="auto"></video>${poster(clip)}${overlay()}
+    <div class="nav"><a class="circle glass" href="${L.esc(listHash)}" data-nav="back" aria-label="Back">${ICON.back}</a><a class="pill glass" href="#/trim/${ck}${move ? `/${enc(move.id)}` : ''}">${move ? 'Edit move' : 'Mark a move'}</a></div></div>
   <div class="panel">
-    <div><h2>${L.esc(move ? move.name : nameOf(clip))}</h2><div class="sub">${move ? `From ${L.esc(nameOf(clip))} · ${L.fmt(move.start)}–${L.fmt(move.end)}` : `${L.esc(clip.collection)} · <button data-act="rename" style="color: var(--tint); font-size: 13px">Rename</button>`}</div></div>
+    <div><h2>${L.esc(move ? move.name : nameOf(clip))}</h2><div class="sub">${move ? `From ${L.esc(nameOf(clip))} · ${L.fmt(move.start)}–${L.fmt(move.end)}` : `${L.esc(clip.collection)} · <button class="tap" data-act="rename" style="color: var(--tint); font-size: 13px">Rename</button>`}</div></div>
     ${move ? `<div class="seg glass" role="group" aria-label="What to play"><button data-act="whole" data-w="1" aria-pressed="${state.whole}">Whole clip</button><button data-act="whole" data-w="0" aria-pressed="${!state.whole}">Just the move · ${Math.round(move.end - move.start)}s</button></div>` : ''}
     <div class="transport">
       <div class="side"><button class="round ${state.loop ? 'on' : 'glass'}" data-act="loop" aria-pressed="${state.loop}" aria-label="Loop">${ICON.loop}</button>Loop</div>
@@ -311,19 +433,26 @@ function playerView(clip, move) {
     ${speeds()}
     <div class="label">Moves in this clip</div>
     <div class="wrap">
-      <a class="pill small ${move ? 'glass' : 'on'}" href="#/play/${ck}">Whole clip</a>
-      ${ms.map((m) => `<a class="pill small ${move?.id === m.id ? 'on' : 'glass'}" href="#/play/${ck}/${m.id}"><svg viewBox="0 0 24 24" style="width: 11px; height: 11px; fill: currentColor; stroke: none" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>${L.esc(m.name)}</a>`).join('')}
+      <a class="pill small ${move ? 'glass' : 'on'}" href="#/play/${ck}" data-nav="replace">Whole clip</a>
+      ${ms.map((m) => `<a class="pill small ${move?.id === m.id ? 'on' : 'glass'}" href="#/play/${ck}/${enc(m.id)}" data-nav="replace"><svg viewBox="0 0 24 24" style="width: 11px; height: 11px; fill: currentColor; stroke: none" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>${L.esc(m.name)}</a>`).join('')}
       <a class="pill small" style="border: 1px dashed var(--secondary); color: var(--tint)" href="#/trim/${ck}">+ Mark a move</a>
     </div>
-    ${it ? statusButtons(it) : ''}
+    ${it ? `<div class="form"><label style="align-items: flex-start">Note<textarea id="pn" rows="2" data-kind="${it.kind}" data-key="${L.esc(it.key)}" placeholder="Counts, cues, what to watch">${L.esc(it.note)}</textarea></label></div>
+    ${statusButtons(it)}` : ''}
   </div>`;
 }
+// The thumbnail until the first frame shows, so the player isn't a black box (an <img> keeps referrerpolicy).
+const poster = (clip) => (clip.thumbnailLink ? `<img class="poster" id="poster" src="${L.esc(clip.thumbnailLink.replace(/=s\d+$/, '=s800'))}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : '');
+const grow = (t) => { if (t) { t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; } };
 
 function trimView(clip, move) {
   const ck = enc(clip.key);
-  return `<div class="stage"><video id="v" playsinline preload="auto"></video>${overlay()}
-    <div class="nav"><a class="pill glass" href="#/play/${ck}${move ? `/${move.id}` : ''}">Cancel</a><button class="pill filled" style="color: var(--on-tint)" data-act="save">Save</button></div></div>
+  return `<div class="stage"><video id="v" playsinline preload="auto"></video>${poster(clip)}${overlay()}
+    <div class="nav"><a class="pill glass" href="#/play/${ck}${move ? `/${enc(move.id)}` : ''}" data-nav="cancel">Cancel</a><button class="pill filled" style="color: var(--on-tint)" data-act="save">Save</button></div></div>
   <div class="panel">
+    <div class="strip" id="strip"><i class="sel" id="sel"></i><i class="ph" id="ph"></i>
+      <span class="hd" id="hs" data-e="s" role="slider" tabindex="0" aria-label="Move start" aria-valuemin="0"></span>
+      <span class="hd" id="he" data-e="e" role="slider" tabindex="0" aria-label="Move end" aria-valuemin="0"></span></div>
     <div><h2>${move ? 'Edit move' : 'New move'}</h2><div class="sub">From ${L.esc(nameOf(clip))} · the full clip stays as it is</div></div>
     <div class="ends">
       <div class="end"><div class="k">Start</div><div class="v" id="sv"></div><div class="row"><button class="glass" data-act="nudge" data-e="s" data-d="-0.1" aria-label="Start earlier">−</button><button class="glass" data-act="setend" data-e="s">Here</button><button class="glass" data-act="nudge" data-e="s" data-d="0.1" aria-label="Start later">+</button></div></div>
@@ -345,19 +474,26 @@ function trimView(clip, move) {
 
 // ---------- Player wiring (shared by player and trimmer)
 let playing = null; // { v, start, end, bounded() }
-async function wireVideo(clip, { start = 0, end = null, bounded = () => false }) {
+async function wireVideo(clip, { start = 0, end = null, bounded = () => false, autoplay = false }) {
   const v = $('#v');
   const seek = $('#seek');
   const pp = $('#pp');
+  const cur = $('#cur'), dur = $('#dur'), ph = $('#ph');
   playing = { v, start, end, bounded };
-  v.playbackRate = state.rate;
+  v.defaultPlaybackRate = v.playbackRate = state.rate; // a new src resets the rate to the default
   v.style.transform = state.mirror ? 'scaleX(-1)' : '';
   const lo = () => (playing.bounded() ? playing.start : 0);
   const hi = () => (playing.bounded() ? playing.end : v.duration || 0);
+  const text = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+  let shownPaused = null;
+  // Runs every frame: only touch the DOM on a change, else the Play button is rebuilt under his finger and taps drop.
   const sync = () => {
     seek.min = lo(); seek.max = hi(); seek.value = v.currentTime;
-    $('#cur').textContent = L.fmt(v.currentTime, playing.bounded());
-    $('#dur').textContent = L.fmt(hi(), playing.bounded());
+    text(cur, L.fmt(v.currentTime, playing.bounded()));
+    text(dur, L.fmt(hi(), playing.bounded()));
+    if (ph && v.duration) ph.style.left = `${(v.currentTime / v.duration) * 100}%`;
+    if (v.paused === shownPaused) return;
+    shownPaused = v.paused;
     pp.innerHTML = v.paused ? ICON.play : ICON.pause;
     pp.setAttribute('aria-label', v.paused ? 'Play' : 'Pause');
   };
@@ -378,7 +514,24 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false })
     drawMarks();
     sync();
   });
-  v.addEventListener('ended', () => { if (state.loop && !playing.bounded()) v.play(); });
+  // A move that ends at the clip's end gets here instead of moveTick's restart.
+  v.addEventListener('ended', () => { if (state.loop) { v.currentTime = lo(); v.play().catch(() => {}); } });
+  // One seek in flight at a time; the latest wanted position follows, so dragging doesn't stutter on iPhone.
+  let seeking = false, want = null;
+  playing.seekTo = (t) => {
+    want = t;
+    if (seeking || !v.readyState) return;
+    seeking = true;
+    v.currentTime = want;
+    want = null;
+  };
+  v.addEventListener('seeked', () => { seeking = false; if (want != null) playing.seekTo(want); $('#poster')?.remove(); });
+  v.addEventListener('playing', () => $('#poster')?.remove());
+  v.addEventListener('error', () => {
+    if (playing?.v !== v || !v.getAttribute('src')) return; // render() took the src away
+    if (!FAKE && tokExp() - Date.now() < 60_000 && signIn('none')) return; // Drive refused an expired sign-in: renew, come back here
+    toast('Couldn’t play this clip');
+  });
   const ov = $('#ov');
   let hideT, lastTap = 0;
   const show = (stay) => {
@@ -404,16 +557,19 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false })
       return playing.skip(e.clientX < r.left + r.width / 2 ? -5 : 5);
     }
     lastTap = now;
-    if (ov.classList.contains('show') && !v.paused) { clearTimeout(hideT); ov.classList.remove('show'); } else show();
+    if (ov.classList.contains('show')) { clearTimeout(hideT); ov.classList.remove('show'); } else show();
   });
   pp.addEventListener('click', () => {
     if (playing.bounded() && v.currentTime >= playing.end - 0.05) v.currentTime = playing.start;
-    v.paused ? v.play() : v.pause();
+    if (v.paused) v.play().catch(() => {}); else v.pause();
   });
   seek.addEventListener('input', () => { v.currentTime = Number(seek.value); });
   requestAnimationFrame(tick);
+  const use = (src) => { v.src = src; if (autoplay) v.play().catch(() => {}); }; // blocked: the Play button stays
+  const now = streamSrc(clip);
+  if (now) return use(now); // no await before this: it must run inside the tap
   try {
-    v.src = await videoSrc(clip);
+    use(await videoSrc(clip));
   } catch (e) {
     if (e.message !== 'signin') toast('Couldn’t load this clip from Drive');
   }
@@ -441,15 +597,70 @@ function showTrim() {
   $('#ev').textContent = L.fmt(trim.end, true);
   playing.start = trim.start;
   playing.end = trim.end;
+  const d = playing.v.duration;
+  if (d) {
+    const pct = (x) => `${(x / d) * 100}%`;
+    Object.assign($('#sel').style, { left: pct(trim.start), width: pct(trim.end - trim.start) });
+    for (const [h, x] of [[$('#hs'), trim.start], [$('#he'), trim.end]]) {
+      h.style.left = pct(x);
+      h.setAttribute('aria-valuemax', d.toFixed(1));
+      h.setAttribute('aria-valuenow', x);
+      h.setAttribute('aria-valuetext', L.fmt(x, true));
+    }
+  }
   drawMarks(trim);
+}
+// Move one end ("s" or "e") to t, carrying the other end along if it passes it, and show that frame.
+function setEnd(which, t) {
+  [trim.start, trim.end] = L.moveEnd([trim.start, trim.end], which, t, playing.v.duration);
+  playing.seekTo(which === 's' ? trim.start : trim.end);
+  showTrim();
+}
+// The trim strip: drag a handle to move that end, tap the track to seek, arrow keys nudge a focused handle.
+function wireStrip() {
+  const strip = $('#strip');
+  const v = playing.v;
+  const at = (x) => {
+    const r = strip.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (x - r.left) / r.width)) * (v.duration || 0);
+  };
+  let drag = null, off = 0;
+  strip.addEventListener('pointerdown', (e) => {
+    if (!v.duration) return;
+    const h = e.target.closest('.hd');
+    if (!h) return playing.seekTo(at(e.clientX));
+    e.preventDefault();
+    drag = h.dataset.e;
+    const end = drag === 's' ? trim.start : trim.end;
+    off = at(e.clientX) - end; // keep the grab point: the end doesn't jump to the finger
+    h.setPointerCapture(e.pointerId);
+    trim.setPreview(false);
+    v.pause();
+    playing.seekTo(end);
+  });
+  strip.addEventListener('pointermove', (e) => { if (drag) setEnd(drag, at(e.clientX) - off); });
+  const stop = () => { drag = null; };
+  strip.addEventListener('pointerup', stop);
+  strip.addEventListener('pointercancel', stop);
+  strip.addEventListener('keydown', (e) => {
+    const h = e.target.closest('.hd');
+    const d = { ArrowLeft: -0.1, ArrowDown: -0.1, ArrowRight: 0.1, ArrowUp: 0.1 }[e.key];
+    if (!h || !d) return;
+    e.preventDefault();
+    setEnd(h.dataset.e, (h.dataset.e === 's' ? trim.start : trim.end) + d);
+  });
 }
 
 // ---------- Render + events
 let listHash = '#/';
 let lastHash = null;
 const scrolls = {};
+let wantPlay = false; // set by a tap on a clip or move link: only then does the player start by itself
+let markAt = 0; // where he was watching when he tapped "Mark a move"
 function render() {
   const route = L.parseRoute(location.hash);
+  const autoplay = wantPlay;
+  wantPlay = false;
   if (lastHash != null && !document.body.classList.contains('full')) scrolls[lastHash] = window.scrollY;
   lastHash = location.hash || '#/';
   if (!['play', 'trim'].includes(route.view)) listHash = lastHash;
@@ -464,7 +675,7 @@ function render() {
   document.querySelectorAll('#tabs a').forEach((a) => a.setAttribute('aria-current', a.dataset.tab === (route.view === 'feed' ? 'feed' : route.view) ? 'page' : 'false'));
 
   if (!FAKE && !CLIENT_ID) { view.innerHTML = '<div class="center"><h2>Almost ready</h2><p class="muted">Add the Google sign-in client ID to config.js.</p></div>'; return; }
-  if (!FAKE && !token()) {
+  if (!FAKE && !token() && !(state.loaded && navigator.onLine === false)) { // offline: show the saved library instead
     view.innerHTML = `<div class="center"><h1>Moves</h1><p class="muted">Your dance clips, from Google Drive.</p><button class="pill filled" style="color: var(--on-tint)" data-act="signin">Sign in with Google</button>${sessionStorage.getItem('authError') ? '<p class="muted">Sign-in didn’t finish. Try again.</p>' : ''}</div>`;
     return;
   }
@@ -474,19 +685,34 @@ function render() {
   const clip = route.clipId && clipOf(route.clipId);
   const move = clip && route.moveId ? movesIn(clip.key).find((m) => m.id === route.moveId) : null;
   if (route.view === 'play' && clip) {
-    if (!move) state.whole = false;
+    state.whole = false; // a move always opens as just the move
     view.innerHTML = playerView(clip, move);
-    wireVideo(clip, { start: move?.start || 0, end: move?.end ?? null, bounded: () => !!move && !state.whole });
+    grow($('#pn'));
+    wireVideo(clip, { start: move?.start || 0, end: move?.end ?? null, bounded: () => !!move && !state.whole, autoplay });
   } else if (route.view === 'trim' && clip) {
-    trim = { start: move?.start ?? 0, end: move?.end ?? null, status: move?.status || 'learn', clip, move };
+    const at = markAt;
+    markAt = 0;
+    trim = { start: move?.start ?? at, end: move?.end ?? at + 4, status: move?.status || 'learn', clip, move };
     view.innerHTML = trimView(clip, move);
+    const draft = JSON.parse(sessionStorage.getItem('draft') || 'null'); // stashed by a sign-in redirect
+    if (draft?.hash === location.hash) {
+      sessionStorage.removeItem('draft');
+      Object.assign(trim, { start: draft.start, end: draft.end, status: draft.status });
+      $('#nm').value = draft.name;
+      $('#nt').value = draft.note;
+      document.querySelectorAll('[data-act=tstat]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.s === trim.status));
+    }
     let preview = false;
     wireVideo(clip, { start: trim.start, end: trim.end, bounded: () => preview });
     trim.setPreview = (on) => { preview = on; };
-    playing.v.addEventListener('loadedmetadata', () => {
-      if (trim.end == null) [trim.start, trim.end] = L.normalizeRange(0, Math.min(4, playing.v.duration), playing.v.duration);
-      showTrim();
+    const v = playing.v;
+    // A real pause ends the preview; the pause just before 'ended' doesn't when looping, so the move loops on.
+    v.addEventListener('pause', () => { if (!v.ended || !state.loop) preview = false; });
+    v.addEventListener('loadedmetadata', () => {
+      if (trim) [trim.start, trim.end] = L.normalizeRange(trim.start, trim.end, v.duration);
+      if (trim) showTrim();
     });
+    wireStrip();
   } else if (route.view === 'set') view.innerHTML = setView();
   else if (route.view === 'clips') { view.innerHTML = clipsView(); renderUploads(); }
   else view.innerHTML = feedView();
@@ -500,30 +726,35 @@ async function renameClip(c) {
   const files = c.copies || [{ id: c.id, name: c.name }];
   const newKey = L.clipKey(L.renamedFile(c.name, name));
   if (newKey !== c.key && clipOf(newKey)) return toast('Another clip already has that name');
-  try {
-    if (!FAKE) {
-      await Promise.all(files.map((f) => api(`/drive/v3/files/${f.id}?supportsAllDrives=true&fields=id`, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: L.renamedFile(f.name, name) }),
-      })));
-    }
-  } catch (e) {
-    toast(e.message === 'signin' ? 'Sign in again, then rename' : 'Drive didn’t rename every copy. Try again.');
+  const setName = (f, n) => api(`/drive/v3/files/${f.id}?supportsAllDrives=true&fields=id`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: n }),
+  });
+  const done = FAKE ? [] : await Promise.allSettled(files.map((f) => setName(f, L.renamedFile(f.name, name))));
+  const failed = done.filter((r) => r.status === 'rejected');
+  if (failed.length) {
+    // Half-renamed would split the clip in two: put the renamed copies back.
+    await Promise.allSettled(files.map((f, i) => done[i].status === 'fulfilled' && setName(f, f.name)));
+    toast(failed.some((r) => ['signin', 'Not signed in to Google'].includes(r.reason?.message)) ? 'Sign in again, then rename' : 'Drive didn’t rename every copy. Try again.');
     return refresh();
   }
-  L.renameKey(state.meta, c.key, newKey);
-  Object.assign(c, { key: newKey, title: name, name: L.renamedFile(c.name, name), copies: files.map((f) => ({ ...f, name: L.renamedFile(f.name, name) })) });
+  const oldKey = c.key;
+  const cur = clipOf(oldKey) || c; // a refresh may have replaced the clip list meanwhile
+  L.renameKey(state.meta, oldKey, newKey);
+  Object.assign(cur, { key: newKey, title: name, name: L.renamedFile(c.name, name), copies: files.map((f) => ({ ...f, name: L.renamedFile(f.name, name) })) });
   saveMeta();
   toast('Renamed in Google Drive');
   const r = L.parseRoute(location.hash);
-  history.replaceState(null, '', `#/${r.view}/${enc(newKey)}${r.moveId ? `/${r.moveId}` : ''}`);
-  render();
+  if (r.clipId === oldKey) {
+    history.replaceState(history.state, '', `#/${r.view}/${enc(newKey)}${r.moveId ? `/${enc(r.moveId)}` : ''}`);
+    render();
+  } else if (!['play', 'trim'].includes(r.view)) render(); // he has moved on to another clip: leave its screen alone
 }
 
 const RATES = [1, 0.75, 0.5, 0.25];
 function setRate(r) {
   state.rate = r;
   localStorage.setItem('rate', String(r));
-  if (playing?.v) playing.v.playbackRate = r;
+  if (playing?.v) playing.v.defaultPlaybackRate = playing.v.playbackRate = r;
   document.querySelectorAll('[data-act=rate]').forEach((x) => x.setAttribute('aria-pressed', Number(x.dataset.r) === r));
   const rt = $('#rt');
   if (rt) rt.textContent = `${r}×`;
@@ -541,14 +772,40 @@ function setFull(on) {
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('fs')) setFull(false); });
 
 view.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#"]');
+  if (a && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+    const h = a.getAttribute('href');
+    const nav = a.dataset.nav;
+    if (h.startsWith('#/play/') && nav !== 'cancel') wantPlay = true;
+    if (h.startsWith('#/trim/')) markAt = playing?.v?.currentTime || 0;
+    if (!nav) return;
+    e.preventDefault();
+    if (nav === 'replace') replaceTo(h);
+    else back(h, nav === 'cancel' ? h : null);
+    return;
+  }
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const d = b.dataset;
   const v = playing?.v;
   switch (d.act) {
-    case 'signin': sessionStorage.removeItem('authError'); signIn(); break;
-    case 'refresh': state.error = null; refresh(); toast('Checking Drive…'); break;
-    case 'col': state.collection = d.c; render(); break;
+    case 'signin': sessionStorage.removeItem('authError'); if (!signIn()) toast('You’re offline'); break;
+    case 'refresh': state.error = null; refresh(false, true); toast('Checking Drive…'); break;
+    case 'retryup': {
+      const u = state.uploads[d.i];
+      if (!u?.file) break;
+      state.uploads.splice(d.i, 1);
+      renderUploads();
+      upload([u.file], u.me);
+      break;
+    }
+    case 'col': {
+      const x = $('.chips').scrollLeft;
+      state.collection = d.c;
+      render();
+      $('.chips').scrollLeft = x;
+      break;
+    }
     case 'settab': state.setTab = d.t; render(); break;
     case 'status': {
       const it = items().find((i) => i.key === d.key);
@@ -587,18 +844,13 @@ view.addEventListener('click', (e) => {
       drawMarks(); playing.sync();
       break;
     case 'setend': case 'nudge': {
-      const t = d.act === 'setend' ? v.currentTime : (d.e === 's' ? trim.start : trim.end) + Number(d.d);
-      const [s, en] = L.normalizeRange(d.e === 's' ? t : trim.start, d.e === 'e' ? t : trim.end, v.duration);
-      Object.assign(trim, { start: s, end: en });
-      v.currentTime = d.e === 's' ? s : en;
-      showTrim();
+      setEnd(d.e, d.act === 'setend' ? v.currentTime : (d.e === 's' ? trim.start : trim.end) + Number(d.d));
       break;
     }
     case 'preview':
       trim.setPreview(true);
       v.currentTime = trim.start;
-      v.play();
-      v.addEventListener('pause', () => trim?.setPreview(false), { once: true });
+      v.play().catch(() => {});
       break;
     case 'rename': renameClip(clipOf(L.parseRoute(location.hash).clipId)); break;
     case 'tstat':
@@ -606,48 +858,82 @@ view.addEventListener('click', (e) => {
       b.parentElement.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b));
       break;
     case 'save': {
-      const [s, en] = L.normalizeRange(trim.start, trim.end ?? 4, v?.duration);
+      const [s, en] = L.normalizeRange(trim.start, trim.end, v?.duration);
       const id = trim.move?.id || (crypto.randomUUID?.() || String(Date.now()));
       L.upsertMove(state.meta, {
         id, clipId: trim.clip.key, name: $('#nm').value.trim() || `Move at ${L.fmt(s)}`, start: s, end: en,
-        status: trim.status, note: $('#nt').value.trim(), createdAt: trim.move?.createdAt || new Date().toISOString(),
+        status: trim.status, createdAt: trim.move?.createdAt || new Date().toISOString(),
       });
+      L.setNote(state.meta, { kind: 'move', key: id }, $('#nt').value);
       saveMeta();
       toast('Move saved');
-      location.hash = `#/play/${enc(trim.clip.key)}/${id}`;
+      back(null, `#/play/${enc(trim.clip.key)}/${enc(id)}`); // the trimmer leaves history
       break;
     }
     case 'delete':
       if (!confirm(`Delete “${trim.move.name}”? The clip stays in Drive.`)) break;
       L.deleteMove(state.meta, trim.move.id);
       saveMeta();
-      location.hash = `#/play/${enc(trim.clip.key)}`;
+      back(null, `#/play/${enc(trim.clip.key)}`);
       break;
   }
 });
 view.addEventListener('input', (e) => {
   if (e.target.id === 'q') {
     state.query = e.target.value;
-    const pos = e.target.selectionStart;
-    render();
-    const q = $('#q');
-    q.focus();
-    q.setSelectionRange(pos, pos);
+    $('#setlist').innerHTML = setList();
+  }
+  if (e.target.id === 'pn') {
+    L.setNote(state.meta, e.target.dataset, e.target.value);
+    saveMeta();
+    grow(e.target);
   }
 });
 view.addEventListener('change', (e) => {
   if (['file', 'fileme'].includes(e.target.id) && e.target.files.length) upload([...e.target.files], e.target.id === 'fileme');
 });
+// ---------- Navigation, as in iOS: history holds the lists and the clip he opened, not every move he
+// switched to or the trimmer he saved from. Each entry is stamped with its index; 0 = nothing of ours behind it.
 const depth = (r) => (r.view === 'trim' ? 2 : r.view === 'play' ? 1 : 0);
 let lastDepth = depth(L.parseRoute(location.hash));
-window.addEventListener('hashchange', () => {
+let navIndex = 0;
+let pendingHash = null; // where to land once history.back() has stepped over the trimmer
+let uaSwipe = false; // iOS already animated this swipe-back
+function stamp() {
+  if (history.state?.i == null) history.replaceState({ i: navIndex + 1 }, '');
+  navIndex = history.state.i;
+}
+function replaceTo(hash) {
+  history.replaceState(history.state, '', hash);
+  navigated();
+}
+// Step back to the entry behind (landing on target, if given) when it's ours; else swap this entry for target or fallback.
+function back(fallback, target = null) {
+  if (navIndex > 0) { pendingHash = target; history.back(); } else replaceTo(target || fallback);
+}
+function landed() {
+  stamp();
+  if (pendingHash && location.hash !== pendingHash) history.replaceState(history.state, '', pendingHash);
+  pendingHash = null;
+  navigated();
+}
+function navigated() {
+  // Renew the sign-in early (or just after it ran out), between screens, rather than mid-save.
+  if (!FAKE && localStorage.getItem('signedIn') && tokExp() - Date.now() < 600_000 && signIn('none')) return;
   const d = depth(L.parseRoute(location.hash));
   const dir = d > lastDepth ? 'push' : d < lastDepth ? 'pop' : null;
   lastDepth = d;
-  if (!dir || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return render();
+  const swiped = uaSwipe;
+  uaSwipe = false;
+  if (!dir || swiped || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return render();
   document.documentElement.dataset.nav = dir;
   document.startViewTransition(render);
+}
+window.addEventListener('popstate', (e) => {
+  uaSwipe = !!e.hasUAVisualTransition;
+  if (pendingHash && (location.hash || '#/') === lastHash) landed(); // same hash behind us: no hashchange will come
 });
+window.addEventListener('hashchange', landed);
 // Compact title bar once the large title scrolls away.
 window.addEventListener('scroll', () => document.body.classList.toggle('scrolled', window.scrollY > 40), { passive: true });
 // Home-screen app: swipe in from the left edge to go back, as in iOS apps.
@@ -662,12 +948,19 @@ window.addEventListener('touchend', (e) => {
   if (edge && t.clientX - edge.x > 70 && Math.abs(t.clientY - edge.y) < 60) $('.stage .nav a')?.click();
   edge = null;
 }, { passive: true });
-// Pick up clips added elsewhere (Drive app, Grok Bot) whenever the app comes back to the front.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded && !playing) refresh(true); });
+// Save on the way out; pick up clips added elsewhere (Drive app, Grok Bot) on the way back.
+// Reshuffle only after a real break, so checking a text doesn't lose his place in the feed.
+let hiddenAt = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return flushIfDirty(); }
+  if (state.loaded) refresh(Date.now() - hiddenAt > 600_000);
+});
 
 // ---------- Start
 (async function boot() {
   takeTokenFromUrl();
+  if (history.state?.i == null) history.replaceState({ i: 0 }, '');
+  navIndex = history.state.i;
   if ('serviceWorker' in navigator && !FAKE) {
     try {
       await navigator.serviceWorker.register('sw.js');
@@ -676,8 +969,13 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
   }
   if (!FAKE && CLIENT_ID && !token() && localStorage.getItem('signedIn') && !sessionStorage.getItem('triedSilent')) {
     sessionStorage.setItem('triedSilent', '1');
-    return signIn('none'); // signed in before: renew quietly
+    if (signIn('none')) return; // signed in before: renew quietly
   }
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE) || 'null');
+    if (c?.meta) Object.assign(state, { meta: c.meta, base: c.base || c.meta, metaId: c.metaId || null, inboxId: c.inboxId || null });
+    if (c?.clips?.length) { Object.assign(state, { clips: c.clips, loaded: true }); shuffleFeed(); }
+  } catch { /* no usable cache: load from Drive */ }
   render();
   if (FAKE || token()) refresh();
 })();

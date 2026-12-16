@@ -29,6 +29,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .center { min-height: 60vh; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; flex-direction: column; gap: 16px; }
 
 .glass { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 0.5px solid var(--glass-edge); box-shadow: var(--glass-shadow); }
+/* On an opaque card there's nothing to blur: same fill, edge and shadow, no backdrop cost per card */
+.card .body .glass, .list .glass, .end .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .filled { background: var(--tint); color: var(--on-tint); box-shadow: var(--tint-glow); }
 
 #view { padding: calc(var(--top) + 16px) 16px calc(var(--bottom) + 110px); max-width: 640px; margin: 0 auto; }
@@ -52,7 +54,7 @@ h2 { margin: 0; font-size: 22px; font-weight: 700; }
 .seg button { border-radius: 15px; font-size: 14px; color: var(--label); }
 .seg button[aria-pressed="true"] { background: var(--card); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,0.15); }
 
-.card { background: var(--card); border-radius: 22px; overflow: hidden; margin-bottom: 16px; }
+.card { background: var(--card); border-radius: 22px; overflow: hidden; margin-bottom: 16px; content-visibility: auto; contain-intrinsic-height: auto calc(min(100vw - 32px, 608px) * 1.25 + 124px); } /* estimate = 4:5 thumb + body, so scroll restore lands close */
 .thumb { position: relative; display: flex; align-items: center; justify-content: center; background: var(--thumb); aspect-ratio: 4 / 5; overflow: hidden; color: var(--secondary); }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .thumb .initial { font-size: 56px; font-weight: 700; opacity: 0.5; }
@@ -77,7 +79,7 @@ h2 { margin: 0; font-size: 22px; font-weight: 700; }
 .search input { flex: 1; border: 0; background: none; outline: none; color: var(--label); font-size: 17px; min-width: 0; }
 
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.tile { color: var(--label); display: flex; flex-direction: column; gap: 6px; }
+.tile { color: var(--label); display: flex; flex-direction: column; gap: 6px; content-visibility: auto; contain-intrinsic-height: auto calc((min(100vw - 32px, 608px) - 12px) / 2 * 4 / 3 + 24px); }
 .tile .thumb { border-radius: 16px; aspect-ratio: 3 / 4; }
 .tile .thumb .initial { font-size: 36px; }
 .box { background: var(--card); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
@@ -100,13 +102,10 @@ input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; bac
 input[type=range]::-webkit-slider-runnable-track { height: 6px; background: transparent; }
 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 13px; background: #fff; margin-top: -10px; box-shadow: 0 1px 6px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(0,0,0,0.08); }
 input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-radius: 13px; background: #fff; border: 0; box-shadow: 0 1px 6px rgba(0,0,0,0.3); }
-.times { display: flex; justify-content: space-between; font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; margin-top: 4px; }
 .transport { display: flex; align-items: center; justify-content: space-around; }
 .transport .side { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--secondary); }
 .round { width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center; color: var(--label); }
 .round.on { background: var(--tint); color: var(--on-tint); box-shadow: var(--tint-glow); border-color: transparent; }
-.big { width: 70px; height: 70px; border-radius: 35px; background: var(--label); color: var(--bg); display: flex; align-items: center; justify-content: center; }
-.big svg { fill: currentColor; stroke: none; width: 26px; height: 26px; }
 .label { font-size: 13px; color: var(--secondary); text-transform: uppercase; margin-top: 4px; }
 .ends { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .end { background: var(--card); border-radius: 16px; padding: 10px; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
@@ -119,13 +118,28 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-radius: 
 .form input, .form textarea { flex: 1; border: 0; background: none; outline: none; text-align: right; color: var(--secondary); font-size: 17px; min-width: 0; }
 .form textarea { text-align: left; padding: 12px 0; resize: none; min-height: 72px; }
 .form .field { padding: 8px 14px; }
+.stage .poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.tap { position: relative; }
+.tap::after { content: ""; position: absolute; inset: -14px -6px; } /* 44px to tap, same layout */
+
+/* Trim strip, as in Photos: the whole clip, the move filled in, a handle at each end, a thin playhead */
+.strip { position: relative; height: 44px; margin: 0 28px; } /* + .panel's 16px = room for a 44px handle outside each end */
+.strip::before, .strip .sel { content: ""; position: absolute; left: 0; right: 0; top: 12px; bottom: 12px; border-radius: 6px; background: var(--track); }
+.strip .sel { right: auto; background: var(--tint); opacity: .3; pointer-events: none; }
+.strip .ph { position: absolute; top: 6px; bottom: 6px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--label); pointer-events: none; }
+/* Each handle's hit area reaches outward from its end, so on a short move they never cover each other */
+.strip .hd { position: absolute; top: 0; bottom: 0; width: 44px; display: flex; align-items: center; touch-action: none; }
+.strip #hs { margin-left: -44px; justify-content: flex-end; }
+.strip #he { justify-content: flex-start; }
+.strip .hd::after { content: ""; width: 10px; height: 32px; border-radius: 5px; background: var(--tint); box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+.strip .hd:focus-visible { outline-offset: -6px; }
 .danger { color: var(--danger); font-weight: 600; height: 44px; }
 
 #tabs { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--bottom) + 14px); width: min(360px, calc(100% - 40px)); height: 62px; border-radius: 31px; display: flex; justify-content: space-around; align-items: center; padding: 0 6px; z-index: 10; }
 #tabs a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-radius: 26px; color: var(--secondary); font-size: 10px; font-weight: 500; }
 #tabs a svg { width: 26px; height: 26px; }
 #tabs a[aria-current="page"] { color: var(--tint); background: var(--active); }
-#toast { position: fixed; left: 50%; transform: translate(-50%, 20px); bottom: calc(var(--bottom) + 92px); padding: 10px 16px; border-radius: 20px; background: rgba(28,28,30,0.85); color: #fff; font-size: 15px; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; z-index: 20; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+#toast { position: fixed; left: 50%; transform: translate(-50%, 20px); bottom: calc(var(--bottom) + 92px); padding: 10px 16px; border-radius: 20px; background: rgba(28,28,30,0.85); color: #fff; font-size: 15px; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; z-index: 60; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 .item .mini { display: flex; align-items: center; justify-content: center; color: var(--secondary); }
@@ -141,6 +155,8 @@ a:active, button:active, label.pill:active { opacity: .55; }
 .card > a:active, .tile:active, .item:active { opacity: 1; transform: scale(.975); }
 .item:active { background: var(--active); transform: none; }
 img { -webkit-user-drag: none; }
+:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+.card > a:focus-visible, .item:focus-visible { outline-offset: -3px; } /* inside overflow: hidden */
 
 /* Compact title bar once the large title scrolls under it */
 #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 9; padding-top: var(--top); height: calc(var(--top) + 44px); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 17px; border-width: 0 0 0.5px; border-radius: 0; box-shadow: none; opacity: 0; pointer-events: none; transition: opacity .2s; }
@@ -187,3 +203,13 @@ body.fs .stage { position: fixed; inset: 0; z-index: 50; height: 100dvh; }
 body.fs .stage .nav { display: none; }
 body.fs .panel { display: none; }
 body.fs .ov .bot { padding: 0 calc(env(safe-area-inset-right) + 16px) calc(var(--bottom) + 14px) calc(env(safe-area-inset-left) + 16px); }
+
+/* Landscape phone: let the video use the height it has */
+@media (orientation: landscape) and (max-height: 500px) { .stage { height: calc(100dvh - 24px); } }
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass, .badge, .thumb .play, .ov .oc, #toast { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .glass { background: var(--card); }
+  .seg { background: var(--track); } /* else the selected segment vanishes into the card colour */
+  .stage .nav .glass, .ov .oc, .badge, .thumb .play, #toast { background: #1C1C1E; }
+}

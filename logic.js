@@ -20,7 +20,7 @@ export function mergeClips(clips) {
   const byKey = new Map();
   for (const c of clips) {
     const had = byKey.get(c.key);
-    const copies = [...(had?.copies || []), { id: c.id, name: c.name }];
+    const copies = [...(had?.copies || []), { id: c.id, name: c.name, size: c.size }];
     if (!had) byKey.set(c.key, { ...c, copies });
     else if (Number(c.size || Infinity) < Number(had.size || Infinity)) byKey.set(c.key, { ...c, collection: had.collection, title: had.title, copies });
     else had.copies = copies;
@@ -38,14 +38,21 @@ export function fmt(t, precise = false) {
 
 const round1 = (x) => Math.round(x * 10) / 10;
 
-// A move is at least 0.2 s long and stays inside the clip.
+// A move is at least 0.2 s long and stays inside the clip (its end on a tenth at or before the clip's end).
 export function normalizeRange(start, end, duration) {
-  let s = Math.max(0, Math.min(start, end));
-  let e = Math.max(start, end);
-  if (Number.isFinite(duration)) e = Math.min(duration, e);
-  if (e - s < 0.2) e = Number.isFinite(duration) ? Math.min(duration, s + 0.2) : s + 0.2;
+  const max = Number.isFinite(duration) ? Math.floor(duration * 10 + 1e-6) / 10 : Infinity;
+  let s = round1(Math.max(0, Math.min(start, end)));
+  let e = Math.min(max, round1(Math.max(start, end)));
+  if (e - s < 0.2) e = Math.min(max, s + 0.2);
   if (e - s < 0.2) s = Math.max(0, e - 0.2);
   return [round1(s), round1(e)];
+}
+
+// Moving one end of a move to t. Pushed past the other end, it carries that end along at the same length.
+export function moveEnd([start, end], which, t, duration) {
+  const len = Math.max(end - start, 0.2);
+  if (which === 's') return t >= end ? normalizeRange(t, t + len, duration) : normalizeRange(t, end, duration);
+  return t <= start ? normalizeRange(t - len, t, duration) : normalizeRange(start, t, duration);
 }
 
 // What to do when "just the move" playback reaches t: keep going, jump back, or stop.
@@ -107,6 +114,14 @@ export function deleteMove(meta, id) {
   return meta;
 }
 
+// Notes keep their line breaks; a blank note removes the field.
+export function setNote(meta, item, note) {
+  const put = (o) => { const { note: _, ...rest } = o; return note.trim() ? { ...rest, note } : rest; };
+  if (item.kind === 'move') meta.moves = (meta.moves || []).map((m) => (m.id === item.key ? put(m) : m));
+  else meta.clips = { ...meta.clips, [item.key]: put(meta.clips?.[item.key] || {}) };
+  return meta;
+}
+
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 // Renaming a clip renames every Drive copy, keeping each copy's own "-iphone…" ending and file type.
@@ -123,8 +138,69 @@ export function renameKey(meta, oldKey, newKey) {
   const { [oldKey]: info, ...rest } = meta.clips || {};
   if (info) { const { name, ...keep } = info; if (Object.keys(keep).length) rest[newKey] = keep; }
   meta.clips = rest;
-  for (const m of meta.moves) if (m.clipId === oldKey) m.clipId = newKey;
+  meta.moves = (meta.moves || []).map((m) => (m.clipId === oldKey ? { ...m, clipId: newKey } : m));
   return meta;
+}
+
+// Drive sometimes labels videos application/octet-stream; trust the file name then.
+export function videoFile(f) {
+  if (f.mimeType?.startsWith('video/')) return f;
+  const ext = f.mimeType === 'application/octet-stream' && /\.(mp4|m4v|mov)$/i.exec(f.name)?.[1].toLowerCase();
+  return ext ? { ...f, mimeType: ext === 'mov' ? 'video/quicktime' : 'video/mp4' } : null;
+}
+
+// Clips merge by name, so a different video under a taken name gets " (2)", " (3)"…; the same bytes are already there (exists).
+// sizes: Map of clip key -> byte sizes of the copies already in Drive.
+export function uploadName(name, size, sizes) {
+  const ext = (name.match(/\.[^.]+$/) || [''])[0];
+  for (let n = 1; ; n++) {
+    const next = n === 1 ? name : `${title(name)} (${n})${ext}`;
+    const had = sizes.get(clipKey(next));
+    if (!had) return { name: next, exists: false };
+    if (had.some((s) => Number(s) === Number(size))) return { name: next, exists: true };
+  }
+}
+
+const clone = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));
+// JSON with sorted keys, so the same data compares equal whatever order its fields were written in.
+export const stable = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]])) : v));
+const same = (a, b) => stable(a) === stable(b);
+const keysOf = (...os) => new Set(os.flatMap((o) => Object.keys(o || {})));
+
+// Per field: what this device changed since base wins, everything else comes from remote.
+function fields(b, l, r, skip = []) {
+  const out = {};
+  for (const k of keysOf(b, l, r)) {
+    if (skip.includes(k)) continue;
+    const v = same(l?.[k], b?.[k]) ? r?.[k] : l?.[k];
+    if (v !== undefined) out[k] = clone(v);
+  }
+  return out;
+}
+
+// The last-seen copy is only an ancestor of the file it came from: against any other file (or none) merge as a union,
+// so nothing that file lacks reads as "deleted there".
+export const syncMerge = (base, baseId, local, remote, remoteId) => mergeMeta(remoteId === baseId ? base : {}, local, remote);
+
+// Three-way merge of dance-moves.json: base = as last seen on Drive, local = this device, remote = Drive now.
+export function mergeMeta(base, local, remote) {
+  const out = fields(base, local, remote, ['clips', 'moves']);
+  const [bc, lc, rc] = [base, local, remote].map((m) => m?.clips || {});
+  out.clips = {};
+  for (const k of keysOf(bc, lc, rc)) {
+    if (k in bc && !(k in lc)) continue; // deleted (or renamed) here
+    const v = same(lc[k], bc[k]) ? rc[k] : fields(bc[k], lc[k], rc[k]);
+    if (v !== undefined) out.clips[k] = clone(v);
+  }
+  const [bm, lm, rm] = [base, local, remote].map((m) => new Map((m?.moves || []).map((x) => [x.id, x])));
+  out.moves = [];
+  for (const id of new Set([...rm.keys(), ...lm.keys()])) {
+    const b = bm.get(id), l = lm.get(id), r = rm.get(id);
+    if (b && !l) continue; // deleted here
+    if (b && !r && same(l, b)) continue; // deleted there, untouched here
+    out.moves.push(clone(!r ? l : !l ? r : fields(b, l, r))); // edited here but deleted there: kept whole
+  }
+  return out;
 }
 
 // Feed order: shuffled on every open, but anything watched in the last day sinks below the rest.
