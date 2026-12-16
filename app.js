@@ -292,6 +292,7 @@ function playerView(clip, move) {
 }
 
 function trimView(clip, move) {
+  const ck = enc(clip.key);
   return `<div class="stage"><video id="v" playsinline preload="auto"></video>
     <div class="nav"><a class="pill glass" href="#/play/${ck}${move ? `/${move.id}` : ''}">Cancel</a><button class="pill filled" style="color: var(--on-tint)" data-act="save">Save</button></div></div>
   <div class="panel">
