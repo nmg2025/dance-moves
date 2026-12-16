@@ -445,36 +445,38 @@ function playerView(clip, move) {
 const poster = (clip) => (clip.thumbnailLink ? `<img class="poster" id="poster" src="${L.esc(clip.thumbnailLink.replace(/=s\d+$/, '=s800'))}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : '');
 const grow = (t) => { if (t) { t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; } };
 
+// Full screen, as in Photos: the video fills the screen; strip, ends and transport float over its foot.
 function trimView(clip, move) {
   const ck = enc(clip.key);
-  return `<div class="stage"><video id="v" playsinline preload="auto"></video>${poster(clip)}${overlay()}
-    <div class="nav"><a class="pill glass" href="#/play/${ck}${move ? `/${enc(move.id)}` : ''}" data-nav="cancel">Cancel</a><button class="pill filled" style="color: var(--on-tint)" data-act="save">Save</button></div></div>
-  <div class="panel">
-    <div class="strip" id="strip"><i class="sel" id="sel"></i><i class="ph" id="ph"></i>
-      <span class="hd" id="hs" data-e="s" role="slider" tabindex="0" aria-label="Move start" aria-valuemin="0"></span>
-      <span class="hd" id="he" data-e="e" role="slider" tabindex="0" aria-label="Move end" aria-valuemin="0"></span></div>
-    <div><h2>${move ? 'Edit move' : 'New move'}</h2><div class="sub">From ${L.esc(nameOf(clip))} · the full clip stays as it is</div></div>
-    <div class="ends">
-      <div class="end"><div class="k">Start</div><div class="v" id="sv"></div><div class="row"><button class="glass" data-act="nudge" data-e="s" data-d="-0.1" aria-label="Start earlier">−</button><button class="glass" data-act="setend" data-e="s">Here</button><button class="glass" data-act="nudge" data-e="s" data-d="0.1" aria-label="Start later">+</button></div></div>
-      <div class="end"><div class="k">End</div><div class="v" id="ev"></div><div class="row"><button class="glass" data-act="nudge" data-e="e" data-d="-0.1" aria-label="End earlier">−</button><button class="glass" data-act="setend" data-e="e">Here</button><button class="glass" data-act="nudge" data-e="e" data-d="0.1" aria-label="End later">+</button></div></div>
-    </div>
-    <div class="transport">
-      <div class="side"><button class="round ${state.loop ? 'on' : 'glass'}" data-act="loop" aria-pressed="${state.loop}" aria-label="Loop">${ICON.loop}</button>Loop</div>
-      <div class="side"><button class="round glass" data-act="preview" aria-label="Play just the move">${ICON.play}</button>Preview</div>
-    </div>
-    ${speeds()}
-    <div class="form">
-      <label>Name<input id="nm" value="${L.esc(move?.name || '')}" placeholder="Name this move" autocomplete="off"></label>
-      <div class="field"><div class="seg glass" role="group" aria-label="Status"><button data-act="tstat" data-s="know" aria-pressed="${move?.status === 'know'}">I know it</button><button data-act="tstat" data-s="learn" aria-pressed="${!move || move.status === 'learn'}">Want to learn</button></div></div>
-      <label class="note">Note<textarea id="nt" rows="3" placeholder="Counts, cues, what to watch">${L.esc(move?.note || '')}</textarea></label>
-    </div>
-    ${move ? '<button class="danger" data-act="delete">Delete move</button>' : ''}
-  </div>`;
+  const end = (e, k) => `<div class="end"><button data-act="nudge" data-e="${e}" data-d="-0.1" aria-label="${k} earlier">−</button><button data-act="setend" data-e="${e}"><small>Set ${k.toLowerCase()}</small><span id="${e}v"></span></button><button data-act="nudge" data-e="${e}" data-d="0.1" aria-label="${k} later">+</button></div>`;
+  const title = move ? 'Edit move' : 'New move';
+  return `<div class="stage trim"><video id="v" playsinline preload="auto"></video>${poster(clip)}
+    <div class="ov show" id="ov"><div class="tp">
+      <div class="strip" id="strip"><i class="sel" id="sel"></i><i class="ph" id="ph"></i>
+        <span class="hd" id="hs" data-e="s" role="slider" tabindex="0" aria-label="Move start" aria-valuemin="0"></span>
+        <span class="hd" id="he" data-e="e" role="slider" tabindex="0" aria-label="Move end" aria-valuemin="0"></span><b class="bub" id="bub" aria-hidden="true"></b></div>
+      <div class="ctl">${end('s', 'Start')}${end('e', 'End')}
+        <div class="tools"><button data-act="cyclerate" id="rt" aria-label="Speed">${state.rate}×</button><span id="cur">0:00</span><button id="pp" aria-label="Play">${ICON.play}</button><button data-act="preview" id="lm" aria-pressed="false">Loop move</button><button data-act="details">Details</button></div></div>
+    </div></div>
+    <div class="nav"><a class="pill glass" href="#/play/${ck}${move ? `/${enc(move.id)}` : ''}" data-nav="cancel">Cancel</a><button class="pill filled" style="color: var(--on-tint)" data-act="${move ? 'save' : 'details'}">Save</button></div>
+    <div class="scrim" id="scrim" data-act="close" hidden></div>
+    <div class="sheet" id="sheet" role="dialog" aria-label="${title}" tabindex="-1" inert>
+      <div class="grab" id="grab"><h2>${title}</h2></div>
+      <div class="form">
+        <label>Name<input id="nm" value="${L.esc(move?.name || '')}" placeholder="Name this move" autocomplete="off"></label>
+        <div class="field"><div class="seg glass" role="group" aria-label="Status"><button data-act="tstat" data-s="know" aria-pressed="${move?.status === 'know'}">I know it</button><button data-act="tstat" data-s="learn" aria-pressed="${!move || move.status === 'learn'}">Want to learn</button></div></div>
+        <label class="note">Note<textarea id="nt" rows="2" placeholder="Counts, cues, what to watch">${L.esc(move?.note || '')}</textarea></label>
+      </div>
+      <button class="pill filled" style="color: var(--on-tint)" data-act="save">Save move</button>
+      ${move ? '<button class="danger" data-act="delete">Delete move</button>' : ''}
+    </div></div>`;
 }
 
 // ---------- Player wiring (shared by player and trimmer)
 let playing = null; // { v, start, end, bounded() }
-async function wireVideo(clip, { start = 0, end = null, bounded = () => false, autoplay = false }) {
+let dragged = 0; // when a trim-strip drag ended: the click that follows it isn't a tap on the video
+// loops: whether "just the move" starts over at its end. auto: controls show and hide by themselves (the trimmer's stay put).
+async function wireVideo(clip, { start = 0, end = null, bounded = () => false, autoplay = false, loops = () => state.loop, auto = true }) {
   const v = $('#v');
   const seek = $('#seek');
   const pp = $('#pp');
@@ -484,11 +486,11 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false, a
   v.style.transform = state.mirror ? 'scaleX(-1)' : '';
   const lo = () => (playing.bounded() ? playing.start : 0);
   const hi = () => (playing.bounded() ? playing.end : v.duration || 0);
-  const text = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+  const text = (el, t) => { if (el && el.textContent !== t) el.textContent = t; };
   let shownPaused = null;
   // Runs every frame: only touch the DOM on a change, else the Play button is rebuilt under his finger and taps drop.
   const sync = () => {
-    seek.min = lo(); seek.max = hi(); seek.value = v.currentTime;
+    if (seek) { seek.min = lo(); seek.max = hi(); seek.value = v.currentTime; }
     text(cur, L.fmt(v.currentTime, playing.bounded()));
     text(dur, L.fmt(hi(), playing.bounded()));
     if (ph && v.duration) ph.style.left = `${(v.currentTime / v.duration) * 100}%`;
@@ -501,7 +503,7 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false, a
   const tick = () => {
     if (playing?.v !== v) return;
     if (!v.paused && playing.bounded()) {
-      const act = L.moveTick(v.currentTime, playing.start, playing.end, state.loop);
+      const act = L.moveTick(v.currentTime, playing.start, playing.end, loops());
       if (act === 'restart') v.currentTime = playing.start;
       if (act === 'stop') { v.pause(); v.currentTime = playing.end; }
     }
@@ -515,7 +517,7 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false, a
     sync();
   });
   // A move that ends at the clip's end gets here instead of moveTick's restart.
-  v.addEventListener('ended', () => { if (state.loop) { v.currentTime = lo(); v.play().catch(() => {}); } });
+  v.addEventListener('ended', () => { if (loops()) { v.currentTime = lo(); v.play().catch(() => {}); } });
   // One seek in flight at a time; the latest wanted position follows, so dragging doesn't stutter on iPhone.
   let seeking = false, want = null;
   playing.seekTo = (t) => {
@@ -537,22 +539,24 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false, a
   const show = (stay) => {
     ov.classList.add('show');
     clearTimeout(hideT);
-    if (!stay && !v.paused) hideT = setTimeout(() => ov.classList.remove('show'), 2500);
+    if (auto && !stay && !v.paused) hideT = setTimeout(() => ov.classList.remove('show'), 2500);
   };
-  playing.skip = (d) => { v.currentTime = Math.min(Math.max(v.currentTime + d, lo()), Math.max(lo(), hi() - 0.05)); show(); };
+  playing.skip = (d) => { v.currentTime = Math.min(Math.max(v.currentTime + d, lo()), Math.max(lo(), hi() - 0.05)); if (auto) show(); };
   v.addEventListener('play', () => {
-    show();
+    if (auto) show();
     const seen = JSON.parse(localStorage.getItem('seen') || '{}');
     seen[clip.key] = Date.now();
     localStorage.setItem('seen', JSON.stringify(seen));
   });
-  v.addEventListener('pause', () => show(true));
+  v.addEventListener('pause', () => auto && show(true));
   ov.addEventListener('pointerdown', (e) => { if (e.target.closest('button, input')) show(); });
   ov.addEventListener('click', (e) => {
     if (e.target !== ov && !e.target.classList.contains('mid')) return; // a control handles itself
     const now = Date.now();
+    if (now - dragged < 400) return;
     if (now - lastTap < 300) {
       lastTap = 0;
+      if (!auto) ov.classList.toggle('show'); // the first tap of the two toggled them: put them back
       const r = ov.getBoundingClientRect();
       return playing.skip(e.clientX < r.left + r.width / 2 ? -5 : 5);
     }
@@ -563,7 +567,7 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false, a
     if (playing.bounded() && v.currentTime >= playing.end - 0.05) v.currentTime = playing.start;
     if (v.paused) v.play().catch(() => {}); else v.pause();
   });
-  seek.addEventListener('input', () => { v.currentTime = Number(seek.value); });
+  seek?.addEventListener('input', () => { v.currentTime = Number(seek.value); });
   requestAnimationFrame(tick);
   const use = (src) => { v.src = src; if (autoplay) v.play().catch(() => {}); }; // blocked: the Play button stays
   const now = streamSrc(clip);
@@ -575,17 +579,13 @@ async function wireVideo(clip, { start = 0, end = null, bounded = () => false, a
   }
 }
 
-function drawMarks(selected = playing) {
+function drawMarks() {
   const box = $('#marks');
   const v = playing?.v;
   if (!box || !v?.duration) return;
   const d = v.duration;
   const route = L.parseRoute(location.hash);
   const pct = (x) => `${(x / d) * 100}%`;
-  if (route.view === 'trim') {
-    box.innerHTML = `<i class="cur" style="left: ${pct(selected.start)}; width: ${pct(selected.end - selected.start)}"></i>`;
-    return;
-  }
   if (playing.bounded()) { box.innerHTML = ''; return; } // the slider already spans just the move
   box.innerHTML = movesIn(route.clipId).map((m) => `<i class="${m.id === route.moveId ? 'cur' : ''}" style="left: ${pct(m.start)}; width: ${pct(m.end - m.start)}"></i>`).join('');
 }
@@ -608,7 +608,6 @@ function showTrim() {
       h.setAttribute('aria-valuetext', L.fmt(x, true));
     }
   }
-  drawMarks(trim);
 }
 // Move one end ("s" or "e") to t, carrying the other end along if it passes it, and show that frame.
 function setEnd(which, t) {
@@ -616,39 +615,72 @@ function setEnd(which, t) {
   playing.seekTo(which === 's' ? trim.start : trim.end);
   showTrim();
 }
-// The trim strip: drag a handle to move that end, tap the track to seek, arrow keys nudge a focused handle.
+const nudge = (d) => setEnd(d.e, (d.e === 's' ? trim.start : trim.end) + Number(d.d));
+// The trim strip: drag a handle to move that end, press or drag the track to scrub, arrow keys nudge a focused handle.
 function wireStrip() {
   const strip = $('#strip');
+  const stage = strip.closest('.stage');
+  const bub = $('#bub');
   const v = playing.v;
   const at = (x) => {
     const r = strip.getBoundingClientRect();
     return Math.min(1, Math.max(0, (x - r.left) / r.width)) * (v.duration || 0);
   };
+  // The dragged end's time, above its handle but never off the screen.
+  const bubble = () => {
+    const t = drag === 's' ? trim.start : trim.end;
+    bub.textContent = L.fmt(t, true);
+    const r = strip.getBoundingClientRect(), w = bub.offsetWidth / 2;
+    bub.style.left = `${Math.min(innerWidth - w - 8, Math.max(w + 8, r.left + (t / v.duration) * r.width)) - r.left}px`;
+  };
   let drag = null, off = 0;
   strip.addEventListener('pointerdown', (e) => {
     if (!v.duration) return;
-    const h = e.target.closest('.hd');
-    if (!h) return playing.seekTo(at(e.clientX));
     e.preventDefault();
-    drag = h.dataset.e;
-    const end = drag === 's' ? trim.start : trim.end;
-    off = at(e.clientX) - end; // keep the grab point: the end doesn't jump to the finger
-    h.setPointerCapture(e.pointerId);
+    const h = e.target.closest('.hd');
+    drag = h ? h.dataset.e : 'seek';
+    strip.setPointerCapture(e.pointerId);
     trim.setPreview(false);
     v.pause();
+    if (!h) return playing.seekTo(at(e.clientX));
+    const end = drag === 's' ? trim.start : trim.end;
+    off = at(e.clientX) - end; // keep the grab point: the end doesn't jump to the finger
+    stage.classList.add('drag');
+    bubble();
     playing.seekTo(end);
   });
-  strip.addEventListener('pointermove', (e) => { if (drag) setEnd(drag, at(e.clientX) - off); });
-  const stop = () => { drag = null; };
-  strip.addEventListener('pointerup', stop);
-  strip.addEventListener('pointercancel', stop);
+  strip.addEventListener('pointermove', (e) => {
+    if (drag === 'seek') playing.seekTo(at(e.clientX));
+    else if (drag) { setEnd(drag, at(e.clientX) - off); bubble(); }
+  });
+  const stop = () => {
+    if (drag) dragged = Date.now();
+    drag = null;
+    stage.classList.remove('drag');
+  };
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => strip.addEventListener(t, stop));
   strip.addEventListener('keydown', (e) => {
     const h = e.target.closest('.hd');
     const d = { ArrowLeft: -0.1, ArrowDown: -0.1, ArrowRight: 0.1, ArrowUp: 0.1 }[e.key];
     if (!h || !d) return;
     e.preventDefault();
-    setEnd(h.dataset.e, (h.dataset.e === 's' ? trim.start : trim.end) + d);
+    nudge({ e: h.dataset.e, d });
   });
+}
+
+// The iPhone keyboard covers the bottom of the screen instead of shrinking it: keep the open details sheet above it.
+let lift = null;
+function sheetLift(s) {
+  const vv = window.visualViewport;
+  if (lift) { vv.removeEventListener('resize', lift); vv.removeEventListener('scroll', lift); lift = null; }
+  if (!s || !vv) return;
+  lift = () => {
+    const kb = Math.max(0, innerHeight - vv.height - vv.offsetTop);
+    Object.assign(s.style, { bottom: kb ? `${kb}px` : '', maxHeight: kb ? `${vv.height - 8}px` : '', paddingBottom: kb ? '12px' : '' });
+    if (!kb) window.scrollTo(0, 0); // Safari leaves the page scrolled once the keyboard goes
+  };
+  vv.addEventListener('resize', lift);
+  vv.addEventListener('scroll', lift);
 }
 
 // ---------- Render + events
@@ -670,6 +702,7 @@ function render() {
   if (playing && playing.v) { playing.v.pause(); playing.v.removeAttribute('src'); playing.v.load(); }
   playing = null;
   trim = null;
+  sheetLift(null);
   const full = route.view === 'play' || route.view === 'trim';
   document.body.classList.toggle('full', full && state.loaded);
   $('#tabs').hidden = !state.loaded;
@@ -703,16 +736,70 @@ function render() {
       $('#nt').value = draft.note;
       document.querySelectorAll('[data-act=tstat]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.s === trim.status));
     }
-    let preview = false;
-    wireVideo(clip, { start: trim.start, end: trim.end, bounded: () => preview });
-    trim.setPreview = (on) => { preview = on; };
-    const v = playing.v;
-    // A real pause ends the preview; the pause just before 'ended' doesn't when looping, so the move loops on.
-    v.addEventListener('pause', () => { if (!v.ended || !state.loop) preview = false; });
+    let preview = false; // "Loop move": just the move, over and over, whatever Loop is set to in the player
+    wireVideo(clip, { start: trim.start, end: trim.end, bounded: () => preview, loops: () => preview, auto: false });
+    const v = playing.v, lm = $('#lm'), s = $('#sheet');
+    const setPreview = trim.setPreview = (on) => { preview = on; lm.setAttribute('aria-pressed', on); };
+    // A real pause ends the preview; the one just before 'ended' doesn't, so a move at the clip's end loops on.
+    v.addEventListener('pause', () => { if (!v.ended) setPreview(false); });
+    // A tall video sits at the top in portrait, so the spare space ends up under the controls, not over the feet.
+    const top = (el, w, h) => el.classList.toggle('top', h / w > 1.5);
+    const p = $('#poster'), ptop = () => top(p, p.naturalWidth, p.naturalHeight);
+    if (p?.complete) ptop(); else p?.addEventListener('load', ptop);
     v.addEventListener('loadedmetadata', () => {
+      top(v, v.videoWidth, v.videoHeight);
       if (trim) [trim.start, trim.end] = L.normalizeRange(trim.start, trim.end, v.duration);
       if (trim) showTrim();
     });
+    // − and + repeat while held: a tap (or a key) is the click alone, a hold swallows the click it ends with.
+    let hold;
+    const ctl = $('.ctl'), stopHold = () => clearTimeout(hold); // clears the interval too
+    ctl.addEventListener('pointerdown', (e) => {
+      const b = e.target.closest('[data-act=nudge]');
+      trim.held = false;
+      stopHold();
+      if (b) {
+        hold = setTimeout(() => {
+          if (!b.isConnected) return;
+          trim.held = true;
+          nudge(b.dataset);
+          hold = setInterval(() => (b.isConnected ? nudge(b.dataset) : stopHold()), 100);
+        }, 400);
+      }
+    });
+    ['pointerup', 'pointercancel', 'pointerout'].forEach((t) => ctl.addEventListener(t, stopHold));
+    // Details sheet: over the video, which plays on; closes by Escape, a tap beside it or a drag down. Typing is kept.
+    let opener = null;
+    trim.sheet = (on) => {
+      if (on === s.classList.contains('open')) return;
+      s.classList.toggle('open', on);
+      s.inert = !on;
+      $('#scrim').hidden = !on;
+      sheetLift(on && s);
+      if (on) {
+        opener = document.activeElement;
+        s.style.translate = '';
+        return s.focus({ preventScroll: true });
+      }
+      if (s.contains(document.activeElement)) document.activeElement.blur();
+      Object.assign(s.style, { bottom: '', maxHeight: '', paddingBottom: '' });
+      window.scrollTo(0, 0);
+      opener?.focus({ preventScroll: true });
+    };
+    s.addEventListener('keydown', (e) => { if (e.key === 'Escape') trim.sheet(false); });
+    const grab = $('#grab');
+    let y0 = null;
+    grab.addEventListener('pointerdown', (e) => { y0 = e.clientY; grab.setPointerCapture(e.pointerId); s.style.transition = 'none'; });
+    grab.addEventListener('pointermove', (e) => { if (y0 != null) s.style.translate = `0 ${Math.max(0, e.clientY - y0)}px`; });
+    const drop = (e) => {
+      if (y0 == null) return;
+      const far = e.type === 'pointerup' && e.clientY - y0 > 60;
+      y0 = null;
+      s.style.transition = '';
+      if (far) trim.sheet(false); else s.style.translate = ''; // closing slides on down from where he let go
+    };
+    grab.addEventListener('pointerup', drop);
+    grab.addEventListener('pointercancel', drop);
     wireStrip();
   } else if (route.view === 'set') view.innerHTML = setView();
   else if (route.view === 'clips') { view.innerHTML = clipsView(); renderUploads(); }
@@ -845,15 +932,16 @@ view.addEventListener('click', (e) => {
       if (!state.whole && v) v.currentTime = playing.start;
       drawMarks(); playing.sync();
       break;
-    case 'setend': case 'nudge': {
-      setEnd(d.e, d.act === 'setend' ? v.currentTime : (d.e === 's' ? trim.start : trim.end) + Number(d.d));
-      break;
-    }
+    case 'setend': setEnd(d.e, v.currentTime); break;
+    case 'nudge': if (trim.held && e.detail) trim.held = false; else nudge(d); break;
     case 'preview':
+      if (b.getAttribute('aria-pressed') === 'true') { trim.setPreview(false); v.pause(); break; }
       trim.setPreview(true);
       v.currentTime = trim.start;
-      v.play().catch(() => {});
+      v.play().catch(() => trim?.setPreview(false));
       break;
+    case 'details': trim.sheet(true); break;
+    case 'close': trim.sheet(false); break;
     case 'rename': renameClip(clipOf(L.parseRoute(location.hash).clipId)); break;
     case 'tstat':
       trim.status = d.s;
@@ -943,7 +1031,8 @@ let edge = null;
 const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 window.addEventListener('touchstart', (e) => {
   const t = e.touches[0];
-  edge = standalone && t.clientX < 24 && document.body.classList.contains('full') && !document.body.classList.contains('fs') ? { x: t.clientX, y: t.clientY } : null;
+  // Not in the trimmer: the start handle lives near that edge, and going back would throw the edit away.
+  edge = standalone && t.clientX < 24 && document.body.classList.contains('full') && !document.body.classList.contains('fs') && !$('.stage.trim') ? { x: t.clientX, y: t.clientY } : null;
 }, { passive: true });
 window.addEventListener('touchend', (e) => {
   const t = e.changedTouches[0];
