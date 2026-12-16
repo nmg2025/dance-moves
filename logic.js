@@ -20,8 +20,10 @@ export function mergeClips(clips) {
   const byKey = new Map();
   for (const c of clips) {
     const had = byKey.get(c.key);
-    if (!had) byKey.set(c.key, c);
-    else if (Number(c.size || Infinity) < Number(had.size || Infinity)) byKey.set(c.key, { ...c, collection: had.collection, title: had.title });
+    const copies = [...(had?.copies || []), { id: c.id, name: c.name }];
+    if (!had) byKey.set(c.key, { ...c, copies });
+    else if (Number(c.size || Infinity) < Number(had.size || Infinity)) byKey.set(c.key, { ...c, collection: had.collection, title: had.title, copies });
+    else had.copies = copies;
   }
   return [...byKey.values()];
 }
@@ -106,3 +108,28 @@ export function deleteMove(meta, id) {
 }
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// Renaming a clip renames every Drive copy, keeping each copy's own "-iphone…" ending and file type.
+export function renamedFile(oldName, newTitle) {
+  const ext = (oldName.match(/\.[^.]+$/) || [''])[0];
+  const t = title(oldName);
+  const ending = t.slice(clipKey(oldName).length);
+  return `${newTitle.replace(/[\/\\]/g, '-').trim()}${ending}${ext}`;
+}
+
+// Moves and notes hang off the clip key, so a rename moves them to the new key.
+export function renameKey(meta, oldKey, newKey) {
+  if (oldKey === newKey) return meta;
+  const { [oldKey]: info, ...rest } = meta.clips || {};
+  if (info) { const { name, ...keep } = info; if (Object.keys(keep).length) rest[newKey] = keep; }
+  meta.clips = rest;
+  for (const m of meta.moves) if (m.clipId === oldKey) m.clipId = newKey;
+  return meta;
+}
+
+// Feed order: shuffled on every open, but anything watched in the last day sinks below the rest.
+export function feedOrder(keys, seen = {}, now = Date.now(), rand = Math.random) {
+  const day = 24 * 3600 * 1000;
+  const ranked = keys.map((k) => [k, (now - (seen[k] || 0) < day ? 1 : 0) + rand()]);
+  return new Map(ranked.sort((a, b) => a[1] - b[1]).map(([k], i) => [k, i]));
+}

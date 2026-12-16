@@ -131,3 +131,59 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-radius: 
 .item .mini { display: flex; align-items: center; justify-content: center; color: var(--secondary); }
 .item .mini .initial { font-size: 18px; font-weight: 700; opacity: 0.6; }
 .item .mini img { position: absolute; inset: 0; }
+
+/* Feel like an app, not a page */
+[hidden] { display: none !important; }
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; overscroll-behavior-x: none; }
+input, textarea { -webkit-user-select: text; user-select: text; }
+a, button, label { transition: opacity .12s, transform .18s; }
+a:active, button:active, label.pill:active { opacity: .55; }
+.card > a:active, .tile:active, .item:active { opacity: 1; transform: scale(.975); }
+.item:active { background: var(--active); transform: none; }
+img { -webkit-user-drag: none; }
+
+/* Compact title bar once the large title scrolls under it */
+#bar { position: fixed; top: 0; left: 0; right: 0; z-index: 9; padding-top: var(--top); height: calc(var(--top) + 44px); display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 17px; border-width: 0 0 0.5px; border-radius: 0; box-shadow: none; opacity: 0; pointer-events: none; transition: opacity .2s; }
+body.scrolled:not(.full) #bar { opacity: 1; }
+#bar span { padding-top: 0; }
+
+/* Push / pop between screens */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .38s; animation-timing-function: cubic-bezier(.2, .9, .25, 1); }
+[data-nav=push]::view-transition-new(root) { animation-name: vt-in-right; }
+[data-nav=push]::view-transition-old(root) { animation-name: vt-out-left; }
+[data-nav=pop]::view-transition-old(root) { animation-name: vt-out-right; z-index: 2; }
+[data-nav=pop]::view-transition-new(root) { animation-name: vt-in-left; }
+@keyframes vt-in-right { from { transform: translateX(100%); } }
+@keyframes vt-out-left { to { transform: translateX(-28%); filter: brightness(.85); } }
+@keyframes vt-out-right { to { transform: translateX(100%); } }
+@keyframes vt-in-left { from { transform: translateX(-28%); filter: brightness(.85); } }
+
+/* Controls on the video */
+.ov { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; color: #fff; background: linear-gradient(transparent 55%, rgba(0,0,0,.55)); transition: opacity .25s; }
+.ov:not(.show) { opacity: 0; background: none; }
+.ov:not(.show) > * { pointer-events: none; }
+.ov .mid { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 44px; }
+.ov .oc { width: 48px; height: 48px; border-radius: 24px; display: flex; align-items: center; justify-content: center; color: #fff; background: rgba(30,30,32,.4); -webkit-backdrop-filter: blur(16px) saturate(160%); backdrop-filter: blur(16px) saturate(160%); border: .5px solid rgba(255,255,255,.22); }
+.ov .oc svg { width: 26px; height: 26px; }
+.ov .ocbig { width: 72px; height: 72px; border-radius: 36px; }
+.ov .ocbig svg { fill: currentColor; stroke: none; width: 30px; height: 30px; }
+.ov .bot { position: relative; display: flex; align-items: center; gap: 10px; padding: 0 12px 10px; font-size: 12px; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+.ov .bot .scrub { flex: 1; }
+.ov .oc.sm { width: 36px; height: 36px; border-radius: 18px; font-size: 13px; font-weight: 600; flex-shrink: 0; }
+.ov .oc.sm svg { width: 18px; height: 18px; }
+.ov .scrub .marks { background: rgba(255,255,255,.3); height: 4px; }
+.ov .scrub .marks i { background: #fff; opacity: .6; }
+.ov .scrub .marks i.cur { background: var(--tint); opacity: 1; top: -2px; bottom: -2px; }
+.ov input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; border-radius: 8px; margin-top: -6px; }
+.ov input[type=range]::-moz-range-thumb { width: 16px; height: 16px; }
+.ov input[type=range]::-webkit-slider-runnable-track { height: 4px; }
+.stage .nav { z-index: 2; transition: opacity .25s; }
+.stage:has(.ov:not(.show)) .nav { opacity: 0; pointer-events: none; }
+.transport { justify-content: space-evenly; }
+
+/* Full screen: video takes the whole screen, controls stay on it */
+body.fs { overflow: hidden; }
+body.fs .stage { position: fixed; inset: 0; z-index: 50; height: 100dvh; }
+body.fs .stage .nav { display: none; }
+body.fs .panel { display: none; }
+body.fs .ov .bot { padding: 0 calc(env(safe-area-inset-right) + 16px) calc(var(--bottom) + 14px) calc(env(safe-area-inset-left) + 16px); }

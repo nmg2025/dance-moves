@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clipKey, prettyTitle, toClip, mergeClips, fmt, normalizeRange, moveTick, chunks, parseRoute, buildItems, setStatus, upsertMove, deleteMove, title, esc } from './logic.js';
+import { clipKey, prettyTitle, toClip, mergeClips, fmt, normalizeRange, moveTick, chunks, parseRoute, buildItems, setStatus, upsertMove, deleteMove, title, esc, renamedFile, renameKey, feedOrder } from './logic.js';
 
 test('fmt', () => {
   assert.equal(fmt(0), '0:00');
@@ -75,4 +75,25 @@ test('clip keys survive copies and re-encodes; merge keeps the smallest copy', (
   assert.equal(barrel.id, 'b');
   assert.equal(barrel.collection, 'Swing Dance');
   assert.deepEqual(parseRoute('#/play/barrel%20roll%20dip/m1'), { view: 'play', clipId: 'barrel roll dip', moveId: 'm1' });
+});
+
+test('rename keeps endings and moves follow the new key', () => {
+  assert.equal(renamedFile('143 - IMG_0647-iphone-small.mp4', 'Cuddle Switch'), 'Cuddle Switch-iphone-small.mp4');
+  assert.equal(renamedFile('IMG_0647.MOV', 'A/B'), 'A-B.MOV');
+  assert.equal(clipKey(renamedFile('143 - IMG_0647-iphone.mov', 'Cuddle Switch')), 'cuddle switch');
+  const meta = { clips: { 'img_0647': { name: 'Old', status: 'learn' } }, moves: [{ id: 'm', clipId: 'img_0647' }, { id: 'n', clipId: 'other' }] };
+  renameKey(meta, 'img_0647', 'cuddle switch');
+  assert.deepEqual(meta.clips, { 'cuddle switch': { status: 'learn' } });
+  assert.deepEqual(meta.moves.map((m) => m.clipId), ['cuddle switch', 'other']);
+  const merged = mergeClips([{ id: 'a', name: 'x.mov', key: 'x', size: 9 }, { id: 'b', name: 'x-iphone.mp4', key: 'x', size: 3 }]);
+  assert.deepEqual(merged.map((c) => [c.id, c.copies.map((k) => k.id)]), [['b', ['a', 'b']]]);
+});
+
+test('feed order shuffles and sinks recently watched', () => {
+  const keys = ['a', 'b', 'c', 'd'];
+  const now = 1e12; const o = feedOrder(keys, { a: now - 1000, b: now - 9e7 }, now);
+  assert.equal(o.get('a'), 3);
+  assert.deepEqual([...o.values()].sort(), [0, 1, 2, 3]);
+  const orders = new Set(Array.from({ length: 20 }, () => [...feedOrder(keys, {}).keys()].join()));
+  assert.ok(orders.size > 1);
 });

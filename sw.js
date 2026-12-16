@@ -5,7 +5,9 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (url.origin !== location.origin || !url.pathname.includes('/stream/')) return;
+  if (url.origin !== location.origin) return;
+  // App files: always ask GitHub if they changed (cheap 304), so updates land on the next open, not 10 minutes later.
+  if (!url.pathname.includes('/stream/')) return e.request.method === 'GET' && e.respondWith(fetch(e.request, { cache: 'no-cache' }).catch(() => caches.match(e.request)));
   e.respondWith(stream(e.request, url));
 });
 
