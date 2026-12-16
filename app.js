@@ -394,7 +394,7 @@ function clipsView() {
   state.clips.forEach((c) => (groups[c.collection] ||= []).push(c));
   return `<header class="top"><h1>Clips</h1><button class="circle glass" data-act="refresh" aria-label="Check Drive for new clips">${ICON.refresh}</button></header>
   <label class="pill filled" style="width: 100%; color: var(--on-tint)">${ICON.plus}Add videos<input id="file" type="file" accept="video/*" multiple hidden></label>
-  <label class="pill glass" style="width: 100%">${ICON.me}Add me dancing<input id="fileme" type="file" accept="video/*" multiple hidden></label>
+  <label class="pill glass" style="width: 100%; margin-top: 10px">${ICON.me}Add me dancing<input id="fileme" type="file" accept="video/*" multiple hidden></label>
   <div id="uploads"></div>
   <div class="box"><p><b>From iPhone Photos:</b> tap Add videos, then Photo Library.</p><p><b>From Google Drive:</b> tap Add videos, then Browse › Google Drive. Or put the video anywhere inside Drive’s Swing Dance folder.</p><p><b>From Instagram or TikTok:</b> send the link to Grok Bot. It lands in Inbox and shows up here.</p></div>
   ${Object.entries(groups).map(([g, cs]) => `<div class="group-title"><span>${L.esc(g)}</span><span>${cs.length}</span></div>
@@ -437,7 +437,7 @@ function playerView(clip, move) {
       ${ms.map((m) => `<a class="pill small ${move?.id === m.id ? 'on' : 'glass'}" href="#/play/${ck}/${enc(m.id)}" data-nav="replace"><svg viewBox="0 0 24 24" style="width: 11px; height: 11px; fill: currentColor; stroke: none" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>${L.esc(m.name)}</a>`).join('')}
       <a class="pill small" style="border: 1px dashed var(--secondary); color: var(--tint)" href="#/trim/${ck}">+ Mark a move</a>
     </div>
-    ${it ? `<div class="form"><label style="align-items: flex-start">Note<textarea id="pn" rows="2" data-kind="${it.kind}" data-key="${L.esc(it.key)}" placeholder="Counts, cues, what to watch">${L.esc(it.note)}</textarea></label></div>
+    ${it ? `<div class="form"><label class="note">Note<textarea id="pn" rows="2" data-kind="${it.kind}" data-key="${L.esc(it.key)}" placeholder="Counts, cues, what to watch">${L.esc(it.note)}</textarea></label></div>
     ${statusButtons(it)}` : ''}
   </div>`;
 }
@@ -466,7 +466,7 @@ function trimView(clip, move) {
     <div class="form">
       <label>Name<input id="nm" value="${L.esc(move?.name || '')}" placeholder="Name this move" autocomplete="off"></label>
       <div class="field"><div class="seg glass" role="group" aria-label="Status"><button data-act="tstat" data-s="know" aria-pressed="${move?.status === 'know'}">I know it</button><button data-act="tstat" data-s="learn" aria-pressed="${!move || move.status === 'learn'}">Want to learn</button></div></div>
-      <label style="align-items: flex-start">Note<textarea id="nt" rows="3" placeholder="Counts, cues, what to watch">${L.esc(move?.note || '')}</textarea></label>
+      <label class="note">Note<textarea id="nt" rows="3" placeholder="Counts, cues, what to watch">${L.esc(move?.note || '')}</textarea></label>
     </div>
     ${move ? '<button class="danger" data-act="delete">Delete move</button>' : ''}
   </div>`;
@@ -662,6 +662,7 @@ function render() {
   const autoplay = wantPlay;
   wantPlay = false;
   if (lastHash != null && !document.body.classList.contains('full')) scrolls[lastHash] = window.scrollY;
+  const prevHash = lastHash;
   lastHash = location.hash || '#/';
   if (!['play', 'trim'].includes(route.view)) listHash = lastHash;
   if (document.body.classList.contains('fs')) setFull(false);
@@ -717,6 +718,7 @@ function render() {
   else if (route.view === 'clips') { view.innerHTML = clipsView(); renderUploads(); }
   else view.innerHTML = feedView();
   if (!full) window.scrollTo(0, scrolls[lastHash] || 0);
+  else if (prevHash !== lastHash) window.scrollTo(0, 0); // player and trimmer open at the top; a re-render of the same one stays put
 }
 
 // Rename = rename the clip's files in Drive (every copy), then move its moves and notes to the new name.

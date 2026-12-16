@@ -15,8 +15,9 @@ self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
-  if (!url.pathname.includes('/stream/')) return e.request.method === 'GET' && e.respondWith(app(e, url));
-  e.respondWith(stream(e.request, url));
+  if (url.pathname.includes('/stream/')) return e.respondWith(stream(e.request, url));
+  // Only pages and shell files: anything else (dev/ clips with their Range headers) goes straight to the browser.
+  if (e.request.method === 'GET' && (e.request.mode === 'navigate' || SHELL.includes(url.origin + url.pathname))) e.respondWith(app(e, url));
 });
 
 // App files: always ask GitHub if they changed (cheap 304), so updates land on the next open; the cache is only for offline.

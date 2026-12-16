@@ -5,7 +5,7 @@
   --glass: rgba(255,255,255,0.62); --glass-edge: rgba(255,255,255,0.95);
   --glass-shadow: 0 8px 28px rgba(0,0,0,0.10), inset 0 1px 0 rgba(255,255,255,0.95);
   --tint-glow: inset 0 1px 0 rgba(255,255,255,0.4), 0 6px 18px rgba(0,122,255,0.30);
-  --active: rgba(0,0,0,0.06); --thumb: #DCD6EA; --track: rgba(120,120,128,0.2);
+  --active: rgba(0,0,0,0.06); --thumb: #DCD6EA; --track: rgba(120,120,128,0.2); --seg-on: #FFFFFF;
   --top: env(safe-area-inset-top, 0px); --bottom: env(safe-area-inset-bottom, 0px);
 }
 @media (prefers-color-scheme: dark) {
@@ -15,7 +15,7 @@
     --glass: rgba(58,58,60,0.5); --glass-edge: rgba(255,255,255,0.16);
     --glass-shadow: 0 8px 28px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.14);
     --tint-glow: inset 0 1px 0 rgba(255,255,255,0.3), 0 6px 18px rgba(10,132,255,0.35);
-    --active: rgba(255,255,255,0.12); --thumb: #2A2438; --track: rgba(120,120,128,0.36);
+    --active: rgba(255,255,255,0.12); --thumb: #2A2438; --track: rgba(120,120,128,0.36); --seg-on: #636366;
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -31,7 +31,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .glass { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 0.5px solid var(--glass-edge); box-shadow: var(--glass-shadow); }
 /* On an opaque card there's nothing to blur: same fill, edge and shadow, no backdrop cost per card */
 .card .body .glass, .list .glass, .end .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
-.filled { background: var(--tint); color: var(--on-tint); box-shadow: var(--tint-glow); }
+.filled, .circle.filled { background: var(--tint); color: var(--on-tint); box-shadow: var(--tint-glow); }
 
 #view { padding: calc(var(--top) + 16px) 16px calc(var(--bottom) + 110px); max-width: 640px; margin: 0 auto; }
 body.full #view { padding: 0 0 calc(var(--bottom) + 24px); max-width: 640px; }
@@ -52,7 +52,7 @@ h2 { margin: 0; font-size: 22px; font-weight: 700; }
 
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-radius: 18px; padding: 3px; height: 36px; }
 .seg button { border-radius: 15px; font-size: 14px; color: var(--label); }
-.seg button[aria-pressed="true"] { background: var(--card); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,0.15); }
+.seg button[aria-pressed="true"] { background: var(--seg-on); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,0.15); }
 
 .card { background: var(--card); border-radius: 22px; overflow: hidden; margin-bottom: 16px; content-visibility: auto; contain-intrinsic-height: auto calc(min(100vw - 32px, 608px) * 1.25 + 124px); } /* estimate = 4:5 thumb + body, so scroll restore lands close */
 .thumb { position: relative; display: flex; align-items: center; justify-content: center; background: var(--thumb); aspect-ratio: 4 / 5; overflow: hidden; color: var(--secondary); }
@@ -116,7 +116,11 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border-radius: 
 .form label { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 14px; }
 .form label + label, .form .field + label, .form label + .field { border-top: 0.5px solid var(--sep); }
 .form input, .form textarea { flex: 1; border: 0; background: none; outline: none; text-align: right; color: var(--secondary); font-size: 17px; min-width: 0; }
-.form textarea { text-align: left; padding: 12px 0; resize: none; min-height: 72px; }
+.form textarea { text-align: left; padding: 12px 0; resize: none; min-height: 72px; color: var(--label); }
+.form textarea::placeholder { color: var(--secondary); }
+/* Note rows: the label's line and the note's first line start 12px down, side by side */
+.form label.note { align-items: flex-start; padding-top: 12px; }
+.form label.note textarea { padding-top: 0; min-height: 60px; }
 .form .field { padding: 8px 14px; }
 .stage .poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .tap { position: relative; }
