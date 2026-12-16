@@ -180,7 +180,7 @@ async function upload(files) {
 async function videoSrc(clip) {
   if (FAKE) return `dev/${clip.name}`;
   if (navigator.serviceWorker?.controller) {
-    return `stream/${clip.id}?m=${encodeURIComponent(clip.mimeType)}&t=${encodeURIComponent(token() || '')}`;
+    return `stream/${clip.id}?m=${encodeURIComponent(clip.mimeType)}&s=${clip.size || ''}&t=${encodeURIComponent(token() || '')}`;
   }
   // No service worker yet: download the whole clip first (they're small) and play it from memory.
   return URL.createObjectURL(await (await api(`/drive/v3/files/${clip.id}?alt=media`)).blob());

@@ -19,5 +19,17 @@ async function stream(request, url) {
   const out = new Headers(res.headers);
   const mime = url.searchParams.get('m');
   if (mime) out.set('Content-Type', mime);
+  // Google hides Content-Range/Length from scripts (CORS), and <video> won't play a 206 without them.
+  const size = Number(url.searchParams.get('s'));
+  if (size) {
+    out.set('Accept-Ranges', 'bytes');
+    if (res.status === 206) {
+      const [, a, b] = /bytes=(\d*)-(\d*)/.exec(range || '') || [];
+      const start = a ? Number(a) : size - Number(b);
+      const end = a && b ? Math.min(Number(b), size - 1) : size - 1;
+      out.set('Content-Range', `bytes ${start}-${end}/${size}`);
+      out.set('Content-Length', String(end - start + 1));
+    } else if (res.ok) out.set('Content-Length', String(size));
+  }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out });
 }
