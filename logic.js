@@ -209,3 +209,20 @@ export function feedOrder(keys, seen = {}, now = Date.now(), rand = Math.random)
   const ranked = keys.map((k) => [k, (now - (seen[k] || 0) < day ? 1 : 0) + rand()]);
   return new Map(ranked.sort((a, b) => a[1] - b[1]).map(([k], i) => [k, i]));
 }
+
+// Codex's study catalog (dance-clip-study-catalog.json): a title and tap-to-play moments per clip.
+// Its clip_key is its own hash, so join on the Drive file ids it records, falling back to the original file name.
+export function applyCatalog(clips, catalog) {
+  const byRef = new Map();
+  for (const e of catalog?.clips || []) {
+    for (const id of [e.original_drive_id, e.playback_drive_id]) if (id) byRef.set(id, e);
+    if (e.original_name) byRef.set(`name:${clipKey(e.original_name)}`, e);
+  }
+  return clips.map((c) => {
+    const e = (c.copies || [c]).map((x) => byRef.get(x.id)).find(Boolean) || byRef.get(`name:${c.key}`);
+    if (!e) return c;
+    const moments = (e.moments || []).filter((m) => m.end_seconds > m.start_seconds)
+      .map((m, i) => ({ id: `m${i + 1}`, name: m.label, start: m.start_seconds, end: m.end_seconds, moment: true }));
+    return { ...c, title: e.display_title || e.title || c.title, kind: e.type || null, moments };
+  });
+}

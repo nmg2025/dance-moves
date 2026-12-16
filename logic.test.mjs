@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clipKey, prettyTitle, toClip, mergeClips, fmt, normalizeRange, moveTick, chunks, parseRoute, buildItems, setStatus, upsertMove, deleteMove, title, esc, renamedFile, renameKey, feedOrder, mergeMeta, uploadName, videoFile, stable, syncMerge, moveEnd, setNote } from './logic.js';
+import { clipKey, prettyTitle, toClip, mergeClips, fmt, normalizeRange, moveTick, chunks, parseRoute, buildItems, setStatus, upsertMove, deleteMove, title, esc, renamedFile, renameKey, feedOrder, mergeMeta, uploadName, videoFile, stable, syncMerge, moveEnd, setNote, applyCatalog } from './logic.js';
 
 test('fmt', () => {
   assert.equal(fmt(0), '0:00');
@@ -195,4 +195,23 @@ test('syncMerge: a missing or different moves file never wipes what this device 
   const other = { v: 1, clips: { b: { me: true } }, moves: [{ id: 'n' }] };
   assert.deepEqual(syncMerge(base, 'f1', local, other, 'f2'), { v: 1, clips: { a: { status: 'know' }, b: { me: true } }, moves: [{ id: 'n' }, { id: 'm', name: 'Dip' }] });
   assert.deepEqual(syncMerge(base, 'f1', local, empty, 'f1'), empty);
+});
+
+test('applyCatalog joins on Drive id or original name and turns moments into playable ranges', () => {
+  const cat = { clips: [
+    { original_drive_id: 'a', playback_drive_id: 'p', original_name: 'x.mp4', display_title: 'Move · Side Dip', type: 'Move',
+      moments: [{ start_seconds: 1, end_seconds: 4, label: 'Entry' }, { start_seconds: 5, end_seconds: 5, label: 'empty' }] },
+    { original_drive_id: 'zz', original_name: '003 - IMG_1-iphone.mov', display_title: 'Combo · Wrap', moments: [] },
+  ] };
+  const clips = [
+    { key: 'k1', id: 'other', title: 'k1', copies: [{ id: 'other' }, { id: 'a' }] },
+    { key: '003 - img_1', id: 'q', title: 'IMG_1', copies: [{ id: 'q' }] },
+    { key: 'k3', id: 'n', title: 'Plain', copies: [{ id: 'n' }] },
+  ];
+  const [a, b, c] = applyCatalog(clips, cat);
+  assert.equal(a.title, 'Move · Side Dip');
+  assert.deepEqual(a.moments, [{ id: 'm1', name: 'Entry', start: 1, end: 4, moment: true }]);
+  assert.equal(b.title, 'Combo · Wrap');
+  assert.equal(c, clips[2]);
+  assert.deepEqual(applyCatalog(clips, null), clips);
 });

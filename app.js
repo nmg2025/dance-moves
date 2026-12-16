@@ -4,6 +4,7 @@ import * as L from './logic.js';
 const API = 'https://www.googleapis.com';
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const META = 'dance-moves.json';
+const CATALOG = 'dance-clip-study-catalog.json';
 const FAKE = new URLSearchParams(location.search).has('fake'); // local preview with sample clips in dev/
 const $ = (s, r = document) => r.querySelector(s);
 const enc = encodeURIComponent;
@@ -105,7 +106,8 @@ async function listChildren(id) {
 async function loadClips() {
   if (FAKE) {
     const files = await (await fetch('dev/clips.json')).json();
-    return { clips: L.mergeClips(files.map((f) => L.toClip(f, f.collection))), inboxId: null };
+    const cat = await fetch('dev/catalog.json').then((r) => r.json(), () => null).catch(() => null);
+    return { clips: L.applyCatalog(L.mergeClips(files.map((f) => L.toClip(f, f.collection))), cat), inboxId: null };
   }
   let inboxId = null;
   const walk = async (id, collection, depth, first) => {
@@ -125,7 +127,16 @@ async function loadClips() {
     if (i && [403, 404].includes(e.status)) return [];
     throw e;
   })));
-  return { clips: L.mergeClips(perFolder.flat()), inboxId };
+  return { clips: L.applyCatalog(L.mergeClips(perFolder.flat()), await readCatalog()), inboxId };
+}
+
+// Codex's study catalog: titles and study moments. Optional, so any failure just means no catalog.
+async function readCatalog() {
+  try {
+    const q = enc(`name='${CATALOG}' and trashed=false and 'me' in owners`);
+    const id = (await (await api(`/drive/v3/files?q=${q}&fields=files(id)&orderBy=modifiedTime desc`)).json()).files[0]?.id;
+    return id ? await (await api(`/drive/v3/files/${id}?alt=media`)).json() : null;
+  } catch { return null; }
 }
 
 // The moves file as it is on Drive now. A failed or unreadable read throws, so nothing gets overwritten.
@@ -356,7 +367,7 @@ function feedView() {
     const badge = it.kind === 'move' ? `Move · ${L.fmt(it.start)}–${L.fmt(it.end)}` : L.esc(it.collection);
     return `<article class="card">
       <a href="${href(it)}" aria-label="Play ${L.esc(it.name)}">${thumb(c, 'thumb', `<span class="badge">${badge}</span><span class="play">${ICON.play}</span>`)}</a>
-      <div class="body"><div><div class="name">${L.esc(it.name)}</div><div class="sub">${it.kind === 'move' ? `From ${L.esc(nameOf(c))}` : `${L.esc(it.collection)} · ${plural(movesIn(it.clipId).length, 'marked move')}`}</div></div>${statusButtons(it)}</div>
+      <div class="body"><div><div class="name">${L.esc(it.name)}</div><div class="sub">${it.kind === 'move' ? `From ${L.esc(nameOf(c))}` : `${L.esc(it.collection)} · ${plural(movesIn(it.clipId).length, 'marked move')}${c.moments?.length ? ` · ${plural(c.moments.length, 'study moment')}` : ''}`}</div></div>${statusButtons(it)}</div>
     </article>`;
   }).join('') : state.collection === ME ? '' : '<div class="center muted">No clips yet. Add some from the Clips tab.</div>'}`;
 }
@@ -421,7 +432,7 @@ function playerView(clip, move) {
   const it = move ? items().find((i) => i.key === move.id) : items().find((i) => i.key === clip.key);
   const ck = enc(clip.key);
   return `<div class="stage"><video id="v" playsinline preload="auto"></video>${poster(clip)}${overlay()}
-    <div class="nav"><a class="circle glass" href="${L.esc(listHash)}" data-nav="back" aria-label="Back">${ICON.back}</a><a class="pill glass" href="#/trim/${ck}${move ? `/${enc(move.id)}` : ''}">${move ? 'Edit move' : 'Mark a move'}</a></div></div>
+    <div class="nav"><a class="circle glass" href="${L.esc(listHash)}" data-nav="back" aria-label="Back">${ICON.back}</a><a class="pill glass" href="#/trim/${ck}${move ? `/${enc(move.id)}` : ''}">${move?.moment ? 'Save as my move' : move ? 'Edit move' : 'Mark a move'}</a></div></div>
   <div class="panel">
     <div><h2>${L.esc(move ? move.name : nameOf(clip))}</h2><div class="sub">${move ? `From ${L.esc(nameOf(clip))} · ${L.fmt(move.start)}–${L.fmt(move.end)}` : `${L.esc(clip.collection)} · <button class="tap" data-act="rename" style="color: var(--tint); font-size: 13px">Rename</button>`}</div></div>
     ${move ? `<div class="seg glass" role="group" aria-label="What to play"><button data-act="whole" data-w="1" aria-pressed="${state.whole}">Whole clip</button><button data-act="whole" data-w="0" aria-pressed="${!state.whole}">Just the move · ${Math.round(move.end - move.start)}s</button></div>` : ''}
@@ -437,6 +448,8 @@ function playerView(clip, move) {
       ${ms.map((m) => `<a class="pill small ${move?.id === m.id ? 'on' : 'glass'}" href="#/play/${ck}/${enc(m.id)}" data-nav="replace"><svg viewBox="0 0 24 24" style="width: 11px; height: 11px; fill: currentColor; stroke: none" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>${L.esc(m.name)}</a>`).join('')}
       <a class="pill small" style="border: 1px dashed var(--secondary); color: var(--tint)" href="#/trim/${ck}">+ Mark a move</a>
     </div>
+    ${clip.moments?.length ? `<div class="label">Study moments</div>
+    <div class="wrap">${clip.moments.map((m) => `<a class="pill small ${move?.id === m.id ? 'on' : 'glass'}" href="#/play/${ck}/${enc(m.id)}" data-nav="replace"><svg viewBox="0 0 24 24" style="width: 11px; height: 11px; fill: currentColor; stroke: none" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>${L.fmt(m.start)} ${L.esc(m.name)}</a>`).join('')}</div>` : ''}
     ${it ? `<div class="form"><label class="note">Note<textarea id="pn" rows="2" data-kind="${it.kind}" data-key="${L.esc(it.key)}" placeholder="Counts, cues, what to watch">${L.esc(it.note)}</textarea></label></div>
     ${statusButtons(it)}` : ''}
   </div>`;
@@ -717,7 +730,7 @@ function render() {
   if (!state.loaded) { view.innerHTML = '<div class="center muted">Loading your clips…</div>'; return; }
 
   const clip = route.clipId && clipOf(route.clipId);
-  const move = clip && route.moveId ? movesIn(clip.key).find((m) => m.id === route.moveId) : null;
+  const move = clip && route.moveId ? [...movesIn(clip.key), ...(clip.moments || [])].find((m) => m.id === route.moveId) : null;
   if (route.view === 'play' && clip) {
     state.whole = false; // a move always opens as just the move
     view.innerHTML = playerView(clip, move);
@@ -726,8 +739,10 @@ function render() {
   } else if (route.view === 'trim' && clip) {
     const at = markAt;
     markAt = 0;
-    trim = { start: move?.start ?? at, end: move?.end ?? at + 4, status: move?.status || 'learn', clip, move };
-    view.innerHTML = trimView(clip, move);
+    const own = move?.moment ? null : move; // a study moment opens as a new move of your own, prefilled
+    trim = { start: move?.start ?? at, end: move?.end ?? at + 4, status: own?.status || 'learn', clip, move: own };
+    view.innerHTML = trimView(clip, own);
+    if (move?.moment) $('#nm').value = move.name;
     const draft = JSON.parse(sessionStorage.getItem('draft') || 'null'); // stashed by a sign-in redirect
     if (draft?.hash === location.hash) {
       sessionStorage.removeItem('draft');
