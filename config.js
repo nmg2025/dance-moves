@@ -1,5 +1,5 @@
 // Google OAuth client ID (Web application) from Google Cloud Console. Not a secret: it is visible to every browser.
-export const CLIENT_ID = '';
+export const CLIENT_ID = '1002518666116-cjih78h592dmji10lpi2l23ep9d04tas.apps.googleusercontent.com';
 // Drive folders the app reads, in order. A clip found in several of them shows once, under the first folder's name.
 // Subfolders become collections. New uploads go to the first folder's Inbox subfolder.
 export const FOLDERS = [
